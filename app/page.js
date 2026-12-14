@@ -1,13 +1,32 @@
 'use client';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import seed from '../lib/seed';
 import { CLASSES, subjectsFor, gradeOf } from '../lib/subjects';
 
 const KEY = 'gbhs-result-v1';
+const MIGRATED_KEY = 'gbhs-neon-migrated-v1';
 const DEF_CFG = { school: 'Government Boys High School, Thari Mirwah', exam: 'Annual Examination 2026', max: 100, pass: 33 };
 const initDb = () => ({
   students: Object.fromEntries(Object.entries(seed).map(([c, l]) => [c, l.map((s, i) => ({ id: `${c}-${i}`, seat: s.seat, name: s.name, father: '' }))])),
   marks: {},
+});
+
+const hasLocalWork = (parsed) => {
+  if (!parsed?.db) return false;
+  const hasMarks = Object.values(parsed.db.marks || {}).some(
+    (cm) => cm && Object.values(cm).some((sm) => sm && Object.values(sm).some((v) => v !== '' && v !== undefined))
+  );
+  if (hasMarks) return true;
+  const def = initDb().students;
+  return JSON.stringify(parsed.db.students) !== JSON.stringify(def);
+};
+
+const emptyQueue = () => ({
+  cfg: null,
+  upsertStudents: new Map(),
+  deleteStudents: new Set(),
+  clearClassMarks: new Set(),
+  upsertMarks: new Map(),
 });
 
 const Chip = ({ r }) => (
@@ -28,20 +47,173 @@ export default function Page() {
   const [db, setDb] = useState(initDb);
   const [cfg, setCfg] = useState(DEF_CFG);
   const [ready, setReady] = useState(false);
+  const [sync, setSync] = useState('loading'); // 'loading' | 'saving' | 'synced' | 'error'
   const [cls, setCls] = useState('X-A');
   const [tab, setTab] = useState('marks');
   const [mode, setMode] = useState('cards');
   const [warn, setWarn] = useState('');
   const [open, setOpen] = useState(false);
 
+  const queueRef = useRef(emptyQueue());
+  const timerRef = useRef(null);
+  const inflightRef = useRef(false);
+
+  const flushNow = useCallback(async (keepalive = false) => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const q = queueRef.current;
+    const payload = {
+      cfg: q.cfg,
+      deleteStudents: Array.from(q.deleteStudents),
+      upsertStudents: Array.from(q.upsertStudents.values()),
+      clearClassMarks: Array.from(q.clearClassMarks),
+      upsertMarks: Array.from(q.upsertMarks.values()),
+    };
+    const hasWork =
+      payload.cfg ||
+      payload.deleteStudents.length > 0 ||
+      payload.upsertStudents.length > 0 ||
+      payload.clearClassMarks.length > 0 ||
+      payload.upsertMarks.length > 0;
+
+    if (!hasWork) return;
+    if (inflightRef.current && !keepalive) {
+      timerRef.current = setTimeout(() => flushNow(false), 250);
+      return;
+    }
+
+    queueRef.current = emptyQueue();
+    inflightRef.current = true;
+    setSync('saving');
+
+    try {
+      const res = await fetch('/api/state', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      inflightRef.current = false;
+
+      const next = queueRef.current;
+      const morePending =
+        next.cfg ||
+        next.deleteStudents.size > 0 ||
+        next.upsertStudents.size > 0 ||
+        next.clearClassMarks.size > 0 ||
+        next.upsertMarks.size > 0;
+      if (morePending) {
+        timerRef.current = setTimeout(() => flushNow(false), 150);
+      } else {
+        setSync('synced');
+      }
+    } catch {
+      inflightRef.current = false;
+      // Restore unsent changes unless superseded by newer edits
+      const cur = queueRef.current;
+      if (payload.cfg && !cur.cfg) cur.cfg = payload.cfg;
+      payload.deleteStudents.forEach((id) => {
+        if (!cur.upsertStudents.has(id)) cur.deleteStudents.add(id);
+      });
+      payload.upsertStudents.forEach((s) => {
+        if (!cur.upsertStudents.has(s.id) && !cur.deleteStudents.has(s.id)) cur.upsertStudents.set(s.id, s);
+      });
+      payload.clearClassMarks.forEach((c) => cur.clearClassMarks.add(c));
+      payload.upsertMarks.forEach((m) => {
+        const key = `${m.studentId}::${m.subject}`;
+        if (!cur.upsertMarks.has(key)) cur.upsertMarks.set(key, m);
+      });
+      setSync('error');
+    }
+  }, []);
+
+  const scheduleFlush = useCallback(
+    (delay = 350) => {
+      setSync('saving');
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (delay <= 0) {
+        flushNow(false);
+      } else {
+        timerRef.current = setTimeout(() => flushNow(false), delay);
+      }
+    },
+    [flushNow]
+  );
+
   useEffect(() => {
+    let cancelled = false;
+    let localParsed = null;
     try {
       const raw = localStorage.getItem(KEY);
-      if (raw) { const p = JSON.parse(raw); setDb(p.db); setCfg({ ...DEF_CFG, ...p.cfg }); }
+      if (raw) {
+        localParsed = JSON.parse(raw);
+        if (localParsed?.db) {
+          setDb(localParsed.db);
+          setCfg({ ...DEF_CFG, ...localParsed.cfg });
+        }
+      }
     } catch {}
-    setReady(true);
-  }, []);
-  useEffect(() => { if (ready) localStorage.setItem(KEY, JSON.stringify({ db, cfg })); }, [db, cfg, ready]);
+
+    (async () => {
+      try {
+        const res = await fetch('/api/state', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const remote = await res.json();
+        if (cancelled) return;
+
+        const alreadyMigrated = localStorage.getItem(MIGRATED_KEY) === '1';
+        if (!alreadyMigrated && remote?.meta?.markCount === 0 && hasLocalWork(localParsed)) {
+          // Preserve pre-existing browser data by uploading it once to Neon Postgres
+          const putRes = await fetch('/api/state', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ db: localParsed.db, cfg: { ...DEF_CFG, ...localParsed.cfg } }),
+          });
+          if (putRes.ok) {
+            const saved = await putRes.json();
+            if (!cancelled) {
+              setDb(saved.db);
+              setCfg({ ...DEF_CFG, ...saved.cfg });
+              localStorage.setItem(MIGRATED_KEY, '1');
+              setSync('synced');
+            }
+          } else {
+            setSync('error');
+          }
+        } else {
+          setDb(remote.db);
+          setCfg({ ...DEF_CFG, ...remote.cfg });
+          localStorage.setItem(MIGRATED_KEY, '1');
+          setSync('synced');
+        }
+      } catch {
+        if (!cancelled) setSync('error');
+      } finally {
+        if (!cancelled) setReady(true);
+      }
+    })();
+
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flushNow(true);
+    };
+    window.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', () => flushNow(true));
+    return () => {
+      cancelled = true;
+      window.removeEventListener('visibilitychange', onHide);
+    };
+  }, [flushNow]);
+
+  useEffect(() => {
+    if (ready) {
+      try {
+        localStorage.setItem(KEY, JSON.stringify({ db, cfg }));
+      } catch {}
+    }
+  }, [db, cfg, ready]);
 
   const subs = subjectsFor(cls);
   const list = db.students[cls] || [];
@@ -49,10 +221,50 @@ export default function Page() {
   const max = Math.min(100, Math.max(1, Math.floor(Number(cfg.max)) || 100)); // never above 100
   const passMark = Math.ceil((max * (Number(cfg.pass) || 33)) / 100);
 
-  const setStudents = (fn) => setDb((d) => ({ ...d, students: { ...d.students, [cls]: fn(d.students[cls] || []) } }));
-  const upd = (id, k, v) => setStudents((l) => l.map((s) => (s.id === id ? { ...s, [k]: v } : s)));
-  const addStu = () => setStudents((l) => [...l, { id: `${cls}-${Date.now()}`, seat: '', name: '', father: '' }]);
-  const delStu = (id) => confirm('Delete this student and their marks?') && setStudents((l) => l.filter((s) => s.id !== id));
+  const upd = (id, k, v) => {
+    setDb((d) => {
+      const curList = d.students[cls] || [];
+      const nextList = curList.map((s, idx) => {
+        if (s.id !== id) return s;
+        const updated = { ...s, [k]: v };
+        queueRef.current.upsertStudents.set(id, { ...updated, cls, sortOrder: idx });
+        return updated;
+      });
+      return { ...d, students: { ...d.students, [cls]: nextList } };
+    });
+    scheduleFlush(350);
+  };
+
+  const addStu = () => {
+    const newStu = { id: `${cls}-${Date.now()}`, seat: '', name: '', father: '' };
+    setDb((d) => {
+      const curList = d.students[cls] || [];
+      queueRef.current.upsertStudents.set(newStu.id, { ...newStu, cls, sortOrder: curList.length });
+      return { ...d, students: { ...d.students, [cls]: [...curList, newStu] } };
+    });
+    scheduleFlush(50);
+  };
+
+  const delStu = (id) => {
+    if (!confirm('Delete this student and their marks?')) return;
+    setDb((d) => {
+      const nextList = (d.students[cls] || []).filter((s) => s.id !== id);
+      const nextClsMarks = { ...(d.marks[cls] || {}) };
+      delete nextClsMarks[id];
+      return {
+        ...d,
+        students: { ...d.students, [cls]: nextList },
+        marks: { ...d.marks, [cls]: nextClsMarks },
+      };
+    });
+    queueRef.current.upsertStudents.delete(id);
+    for (const key of Array.from(queueRef.current.upsertMarks.keys())) {
+      if (key.startsWith(`${id}::`)) queueRef.current.upsertMarks.delete(key);
+    }
+    queueRef.current.deleteStudents.add(id);
+    scheduleFlush(0);
+  };
+
   const setMark = (id, sub, raw) => {
     let v = raw.trim().toUpperCase();
     if (v !== 'A') {
@@ -60,7 +272,19 @@ export default function Page() {
       if (v !== '' && Number(v) > max) { v = String(max); setWarn(`Marks cannot be more than ${max}`); setTimeout(() => setWarn(''), 2200); }
     }
     setDb((d) => ({ ...d, marks: { ...d.marks, [cls]: { ...(d.marks[cls] || {}), [id]: { ...((d.marks[cls] || {})[id] || {}), [sub]: v } } } }));
+    queueRef.current.upsertMarks.set(`${id}::${sub}`, { studentId: id, subject: sub, mark: v });
+    scheduleFlush(350);
   };
+
+  const updateCfg = (patch) => {
+    setCfg((prev) => {
+      const next = { ...prev, ...patch };
+      queueRef.current.cfg = next;
+      return next;
+    });
+    scheduleFlush(400);
+  };
+
   const nav = (e, r, c) => {
     if (e.key === 'Enter' || e.key === 'ArrowDown') document.querySelector(`[data-r="${r + 1}"][data-c="${c}"]`)?.focus();
     if (e.key === 'ArrowUp') document.querySelector(`[data-r="${r - 1}"][data-c="${c}"]`)?.focus();
@@ -94,11 +318,50 @@ export default function Page() {
     a.href = URL.createObjectURL(new Blob([JSON.stringify({ db, cfg })], { type: 'application/json' }));
     a.download = 'gbhs-results-backup.json'; a.click();
   };
-  const importJson = (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    f.text().then((t) => { const p = JSON.parse(t); setDb(p.db); setCfg({ ...DEF_CFG, ...p.cfg }); });
+  const pushFullStateToDb = async (nextDb, nextCfg) => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    queueRef.current = emptyQueue();
+    setSync('saving');
+    try {
+      const res = await fetch('/api/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ db: nextDb, cfg: nextCfg }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const saved = await res.json();
+      setDb(saved.db);
+      setCfg({ ...DEF_CFG, ...saved.cfg });
+      setSync('synced');
+    } catch {
+      setSync('error');
+    }
   };
-  const resetClassMarks = () => confirm(`Clear ALL marks of class ${cls}?`) && setDb((d) => ({ ...d, marks: { ...d.marks, [cls]: {} } }));
+  const importJson = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    f.text()
+      .then((t) => {
+        const p = JSON.parse(t);
+        if (!p?.db?.students) throw new Error('Invalid backup file');
+        const nextCfg = { ...DEF_CFG, ...p.cfg };
+        setDb(p.db);
+        setCfg(nextCfg);
+        pushFullStateToDb(p.db, nextCfg);
+      })
+      .catch(() => alert('Could not read backup JSON file.'))
+      .finally(() => { e.target.value = ''; });
+  };
+  const resetClassMarks = () => {
+    if (!confirm(`Clear ALL marks of class ${cls}?`)) return;
+    const idsInClass = new Set((db.students[cls] || []).map((s) => s.id));
+    for (const [key, val] of Array.from(queueRef.current.upsertMarks.entries())) {
+      if (idsInClass.has(val.studentId)) queueRef.current.upsertMarks.delete(key);
+    }
+    queueRef.current.clearClassMarks.add(cls);
+    setDb((d) => ({ ...d, marks: { ...d.marks, [cls]: {} } }));
+    scheduleFlush(0);
+  };
 
   const stats = useMemo(() => {
     const c = results.filter((r) => r.result !== 'INCOMPLETE');
@@ -106,7 +369,6 @@ export default function Page() {
     return { n: list.length, done: c.length, pass: ps.length, fail: c.length - ps.length,
       rate: c.length ? Math.round((ps.length / c.length) * 100) : 0, top: [...ps].sort((a, b) => b.total - a.total)[0] };
   }, [results, list]);
-  const done = stats.done;
 
   return (
     <>
@@ -139,6 +401,17 @@ export default function Page() {
         <div className="bar">
           <button className="burger" onClick={() => setOpen(true)} aria-label="Open menu">☰</button>
           <div><h1>Class {cls} · {NAV.find((n) => n[0] === tab)[2]}</h1><small>{cfg.school} · {cfg.exam}</small></div>
+          <div className="sync-wrap">
+            {sync === 'error' ? (
+              <button className="sync err" onClick={() => flushNow(false)} title="Click to retry saving to Neon database">
+                ⚠ DB sync failed · Retry
+              </button>
+            ) : (
+              <span className={'sync ' + sync}>
+                {sync === 'loading' ? '⟳ Loading Neon DB…' : sync === 'saving' ? '↻ Saving to Neon DB…' : '● Saved in Neon DB'}
+              </span>
+            )}
+          </div>
         </div>
         <div className="wrap">
           <div className="tiles">
@@ -213,16 +486,19 @@ export default function Page() {
 
           {tab === 'settings' && (
             <div style={{ display: 'grid', gap: 10, maxWidth: 520 }}>
-              <label>School name <input style={{ width: '100%' }} value={cfg.school} onChange={(e) => setCfg({ ...cfg, school: e.target.value })} /></label>
-              <label>Examination title <input style={{ width: '100%' }} value={cfg.exam} onChange={(e) => setCfg({ ...cfg, exam: e.target.value })} /></label>
-              <label>Maximum marks per subject (up to 100) <input type="number" min="1" max="100" value={cfg.max} onChange={(e) => setCfg({ ...cfg, max: e.target.value })} /></label>
-              <label>Pass percentage per subject <input type="number" min="1" max="100" value={cfg.pass} onChange={(e) => setCfg({ ...cfg, pass: e.target.value })} /></label>
+              <label>School name <input style={{ width: '100%' }} value={cfg.school} onChange={(e) => updateCfg({ school: e.target.value })} /></label>
+              <label>Examination title <input style={{ width: '100%' }} value={cfg.exam} onChange={(e) => updateCfg({ exam: e.target.value })} /></label>
+              <label>Maximum marks per subject (up to 100) <input type="number" min="1" max="100" value={cfg.max} onChange={(e) => updateCfg({ max: e.target.value })} /></label>
+              <label>Pass percentage per subject <input type="number" min="1" max="100" value={cfg.pass} onChange={(e) => updateCfg({ pass: e.target.value })} /></label>
               <div className="row">
                 <button onClick={exportJson}>Download backup (JSON)</button>
                 <label>Restore backup: <input type="file" accept="application/json" onChange={importJson} /></label>
               </div>
-              <div><button className="del" onClick={resetClassMarks}>Clear all marks of {cls}</button></div>
-              <small>Data is saved in this browser (localStorage). Download a backup regularly.</small>
+              <div className="row">
+                <button onClick={() => pushFullStateToDb(db, cfg)}>Force full sync to Neon DB</button>
+                <button className="del" onClick={resetClassMarks}>Clear all marks of {cls}</button>
+              </div>
+              <small>All students, marks, and settings are stored in your Neon Postgres database (with a local browser cache for instant loading).</small>
             </div>
           )}
         </div>

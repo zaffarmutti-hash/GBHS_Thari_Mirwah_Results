@@ -2,6 +2,11 @@
 body{margin:0;font-family:Inter,"Segoe UI",Arial,sans-serif;font-size:14px;color:#1b2333;background:linear-gradient(180deg,#eef1f7,#f8f9fc 40%)}
 .bar{background:#fff;color:#1b2333;padding:14px 24px;display:flex;gap:14px;align-items:center;border-bottom:1px solid #e1e6f0;position:sticky;top:0;z-index:5}
 .bar h1{font-size:18px;margin:0;letter-spacing:.2px;color:#0b2447}.bar small{color:#6b7690}
+.sync-wrap{margin-left:auto}
+.sync{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+.sync.synced{background:#e8f8ef;color:#0c7a3b;border:1px solid #b5e7c9}
+.sync.saving,.sync.loading{background:#eef2ff;color:#19376d;border:1px solid #cdd7f5}
+.sync.err{background:#fff1f0;color:#c1121f;border:1px solid #f5b5b0;cursor:pointer}
 .logo{width:40px;height:40px;flex:none;border-radius:12px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);display:grid;place-items:center;font-weight:800;letter-spacing:1px}
 .app{display:flex;min-height:100vh}
 .side{width:240px;flex:none;background:linear-gradient(180deg,#0b2447,#19376d);color:#dfe6f5;display:flex;flex-direction:column;padding:16px 12px;position:sticky;top:0;height:100vh;overflow-y:auto}
