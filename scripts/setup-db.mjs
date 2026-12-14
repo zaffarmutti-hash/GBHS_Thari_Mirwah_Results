@@ -33,7 +33,7 @@ async function main() {
     `INSERT INTO app_settings (id, school, exam, max_marks, pass_pct)
      VALUES (1, $1, $2, $3, $4)
      ON CONFLICT (id) DO NOTHING`,
-    ['Government Boys High School, Thari Mirwah', 'Annual Examination 2026', 100, 33]
+    ['Government Boys High School, Thari Mirwah', 'Mid Term Examination 2026-27', 100, 33]
   );
 
   const [{ count }] = await sql.query('SELECT COUNT(*)::int AS count FROM students');

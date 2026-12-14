@@ -3,7 +3,7 @@
 CREATE TABLE IF NOT EXISTS app_settings (
   id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   school TEXT NOT NULL DEFAULT 'Government Boys High School, Thari Mirwah',
-  exam TEXT NOT NULL DEFAULT 'Annual Examination 2026',
+  exam TEXT NOT NULL DEFAULT 'Mid Term Examination 2026-27',
   max_marks SMALLINT NOT NULL DEFAULT 100,
   pass_pct SMALLINT NOT NULL DEFAULT 33,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

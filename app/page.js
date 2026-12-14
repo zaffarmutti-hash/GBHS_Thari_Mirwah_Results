@@ -5,7 +5,7 @@ import { CLASSES, subjectsFor, gradeOf } from '../lib/subjects';
 
 const KEY = 'gbhs-result-v1';
 const MIGRATED_KEY = 'gbhs-neon-migrated-v1';
-const DEF_CFG = { school: 'Government Boys High School, Thari Mirwah', exam: 'Annual Examination 2026', max: 100, pass: 33 };
+const DEF_CFG = { school: 'Government Boys High School, Thari Mirwah', exam: 'Mid Term Examination 2026-27', max: 100, pass: 33 };
 const initDb = () => ({
   students: Object.fromEntries(Object.entries(seed).map(([c, l]) => [c, l.map((s, i) => ({ id: `${c}-${i}`, seat: s.seat, name: s.name, father: '' }))])),
   marks: {},
@@ -28,6 +28,14 @@ const emptyQueue = () => ({
   clearClassMarks: new Set(),
   upsertMarks: new Map(),
 });
+
+const remarkOf = (r) =>
+  r.result === 'INCOMPLETE' ? '' :
+  r.result === 'FAIL' ? 'Needs improvement' :
+  r.grade === 'A-1' ? 'Excellent' :
+  r.grade === 'A' ? 'Very good' :
+  r.grade === 'B' ? 'Good' :
+  r.grade === 'C' ? 'Satisfactory' : 'Fair';
 
 const Chip = ({ r }) => (
   <span className={'chip ' + (r.result === 'PASS' ? 'pass' : r.result === 'FAIL' ? 'failc' : 'inc')}>
@@ -53,6 +61,7 @@ export default function Page() {
   const [mode, setMode] = useState('cards');
   const [warn, setWarn] = useState('');
   const [open, setOpen] = useState(false);
+  const [printDate, setPrintDate] = useState('');
 
   const queueRef = useRef(emptyQueue());
   const timerRef = useRef(null);
@@ -265,15 +274,51 @@ export default function Page() {
     scheduleFlush(0);
   };
 
-  const setMark = (id, sub, raw) => {
-    let v = raw.trim().toUpperCase();
-    if (v !== 'A') {
-      v = v.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
-      if (v !== '' && Number(v) > max) { v = String(max); setWarn(`Marks cannot be more than ${max}`); setTimeout(() => setWarn(''), 2200); }
+  // ---- smart marks entry: focus helpers ----
+  const focusCell = (r, c) => {
+    const el = document.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+    if (el) { el.focus(); return true; }
+    return false;
+  };
+  // next student in the same subject; at the last student continue with the next subject (top)
+  const gotoNext = (r, c) => { if (!focusCell(r + 1, c)) focusCell(0, c + 1); };
+
+  // Auto-jump rules (max marks 100):
+  //   - two digits typed (e.g. 85)                 -> saved, jumps to next student
+  //   - 'A' (absent)                               -> jumps
+  //   - '00' (or 000)                              -> full marks (100), jumps
+  //   - a single digit that cannot grow any more   -> jumps (e.g. max 50 and you type 6)
+  //   - one-digit marks (0-9)                      -> press Enter / Tab / ArrowDown
+  // Typing three digits (100) still works, it is simply never required.
+  const digitLimit = max >= 100 ? 2 : String(max).length;
+  const setMark = (id, sub, raw, r, c) => {
+    const t = raw.trim().toUpperCase();
+    let v = '';
+    let jump = false;
+    if (t.includes('A')) {
+      v = 'A';
+      jump = true;
+    } else {
+      const digits = t.replace(/\D/g, '');
+      if (digits.length >= 2 && /^0+$/.test(digits)) {
+        v = String(max); // 00 => full marks
+        jump = true;
+      } else {
+        v = digits.replace(/^0+(?=\d)/, '');
+        if (v !== '' && Number(v) > max) {
+          v = String(max);
+          jump = true;
+          setWarn(`Marks cannot be more than ${max}`);
+          setTimeout(() => setWarn(''), 2200);
+        } else if (v !== '' && (digits.length >= digitLimit || Number(v) * 10 > max)) {
+          jump = true;
+        }
+      }
     }
     setDb((d) => ({ ...d, marks: { ...d.marks, [cls]: { ...(d.marks[cls] || {}), [id]: { ...((d.marks[cls] || {})[id] || {}), [sub]: v } } } }));
     queueRef.current.upsertMarks.set(`${id}::${sub}`, { studentId: id, subject: sub, mark: v });
     scheduleFlush(350);
+    if (jump) setTimeout(() => gotoNext(r, c), 0);
   };
 
   const updateCfg = (patch) => {
@@ -286,8 +331,8 @@ export default function Page() {
   };
 
   const nav = (e, r, c) => {
-    if (e.key === 'Enter' || e.key === 'ArrowDown') document.querySelector(`[data-r="${r + 1}"][data-c="${c}"]`)?.focus();
-    if (e.key === 'ArrowUp') document.querySelector(`[data-r="${r - 1}"][data-c="${c}"]`)?.focus();
+    if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); gotoNext(r, c); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); focusCell(r - 1, c); }
   };
 
   const results = useMemo(() => {
@@ -312,7 +357,11 @@ export default function Page() {
     return rows;
   }, [list, marks, subs, max, passMark]);
 
-  const doPrint = (m) => { setMode(m); setTimeout(() => window.print(), 150); };
+  const doPrint = (m) => {
+    setPrintDate(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' }));
+    setMode(m);
+    setTimeout(() => window.print(), 200);
+  };
   const exportJson = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify({ db, cfg })], { type: 'application/json' }));
@@ -441,7 +490,7 @@ export default function Page() {
 
           {tab === 'marks' && (
             <>
-              <div className="note">Marks allowed: <b>0 – {max}</b> · Pass mark per subject: <b>{passMark}</b> · type <b>A</b> for absent · <kbd>Enter</kbd> / ↑ ↓ moves down/up
+              <div className="note">Marks <b>0 – {max}</b> · Pass mark: <b>{passMark}</b> · <b>2 digits auto-jump</b> to next student · <kbd>00</kbd> = {max} (full marks) · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
                 {warn && <span className="warn">⚠ {warn}</span>}</div>
               <div className="scroll" style={{ maxHeight: '66vh' }}><table className="grid">
                 <thead><tr><th>#</th><th>Seat</th><th>Student</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total</th><th className="c">%</th><th className="c">Grade</th><th className="c">Result</th></tr></thead>
@@ -452,7 +501,7 @@ export default function Page() {
                       const v = r.m[sub] ?? '';
                       const bad = v === 'A' || (v !== '' && Number(v) < passMark);
                       return (<td key={sub} className="c"><input className={'m ' + (v === '' ? '' : bad ? 'bad' : 'ok')} data-r={ri} data-c={ci} value={v} inputMode="numeric" maxLength={3}
-                        onChange={(e) => setMark(r.id, sub, e.target.value)} onKeyDown={(e) => nav(e, ri, ci)} onFocus={(e) => e.target.select()} /></td>);
+                        onChange={(e) => setMark(r.id, sub, e.target.value, ri, ci)} onKeyDown={(e) => nav(e, ri, ci)} onFocus={(e) => e.target.select()} /></td>);
                     })}
                     <td className="c"><b>{r.total}</b></td>
                     <td className="c">{r.result === 'INCOMPLETE' ? '–' : r.pct.toFixed(1)}</td>
@@ -510,26 +559,52 @@ export default function Page() {
         {mode === 'sheet' ? (
           <div className="sheet">
             <h2>{cfg.school}</h2>
-            <h3>{cfg.exam} — Result Sheet — Class {cls}</h3>
+            <h3>{cfg.exam} — Result Sheet</h3>
+            <div className="meta">
+              <span><b>Class:</b> {cls}</span>
+              <span><b>Max marks / subject:</b> {max}</span>
+              <span><b>Pass marks:</b> {passMark} ({cfg.pass}%)</span>
+              <span><b>Date:</b> {printDate}</span>
+            </div>
             <table>
-              <thead><tr><th>S.No</th><th>Seat</th><th>Name</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total</th><th className="c">%</th><th className="c">Gr.</th><th className="c">Pos.</th><th className="c">Result</th></tr></thead>
+              <thead><tr><th>S.No</th><th>Seat</th><th>Name</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total / {subs.length * max}</th><th className="c">%</th><th className="c">Gr.</th><th className="c">Pos.</th><th className="c">Result</th></tr></thead>
               <tbody>{results.map((r, i) => (
                 <tr key={r.id}><td className="c">{i + 1}</td><td>{r.seat}</td><td style={{ whiteSpace: 'nowrap' }}>{r.name}</td>
-                  {subs.map((s) => <td key={s} className="c">{r.m[s] ?? ''}</td>)}
-                  <td className="c">{r.total}</td><td className="c">{r.result === 'INCOMPLETE' ? '' : r.pct.toFixed(1)}</td><td className="c">{r.grade}</td><td className="c">{r.rank || ''}</td><td className="c">{r.result === 'INCOMPLETE' ? '' : r.result}</td></tr>))}</tbody>
+                  {subs.map((s) => { const v = r.m[s] ?? ''; const f = v === 'A' || (v !== '' && Number(v) < passMark); return <td key={s} className={'c ' + (f ? 'pf' : '')}>{v}</td>; })}
+                  <td className="c"><b>{r.total}</b></td><td className="c">{r.result === 'INCOMPLETE' ? '' : r.pct.toFixed(1)}</td><td className="c">{r.grade === '-' ? '' : r.grade}</td><td className="c">{r.rank || ''}</td><td className="c">{r.result === 'INCOMPLETE' ? '' : r.result}</td></tr>))}</tbody>
             </table>
+            <div className="sumline">
+              <span>Total students: <b>{stats.n}</b></span>
+              <span>Result declared: <b>{stats.done}</b></span>
+              <span>Passed: <b>{stats.pass}</b></span>
+              <span>Failed: <b>{stats.fail}</b></span>
+              <span>Pass %: <b>{stats.rate}%</b></span>
+              {stats.top && <span>Topper: <b>{stats.top.name} ({stats.top.total})</b></span>}
+            </div>
+            <div className="legend">Grades: A-1 80%+ · A 70%+ · B 60%+ · C 50%+ · D 40%+ · E 33%+ · F below 33% · A = Absent · Underlined marks = below pass marks</div>
             <div className="sig"><span>Class Teacher</span><span>Examination In-charge</span><span>Head Master</span></div>
           </div>
         ) : (
           results.map((r) => (
             <div className="card" key={r.id}>
               <h2>{cfg.school}</h2><h3>{cfg.exam} — Result Card</h3>
-              <p style={{ margin: '0 0 8px' }}><b>Name:</b> {r.name} &nbsp; <b>Father:</b> {r.father || '________________'} &nbsp; <b>Class:</b> {cls} &nbsp; <b>Seat No.:</b> {r.seat || '______'}</p>
-              <table><thead><tr><th>Subject</th><th className="c">Max</th><th className="c">Obtained</th><th className="c">Status</th></tr></thead>
+              <div className="cinfo">
+                <span><b>Name:</b> {r.name}</span>
+                <span><b>Father:</b> {r.father || '________________'}</span>
+                <span><b>Class:</b> {cls}</span>
+                <span><b>Seat No.:</b> {r.seat || '______'}</span>
+              </div>
+              <table><thead><tr><th>Subject</th><th className="c">Max</th><th className="c">Pass</th><th className="c">Obtained</th><th className="c">Status</th></tr></thead>
                 <tbody>{subs.map((s) => { const v = r.m[s] ?? ''; const f = v === 'A' || (v !== '' && Number(v) < passMark);
-                  return <tr key={s}><td>{s}</td><td className="c">{max}</td><td className="c">{v === 'A' ? 'Absent' : v}</td><td className={'c ' + (f ? 'fail' : '')}>{v === '' ? '' : f ? 'Fail' : 'Pass'}</td></tr>; })}
-                  <tr><td><b>Total</b></td><td className="c"><b>{subs.length * max}</b></td><td className="c"><b>{r.total}</b></td><td></td></tr></tbody></table>
-              <p style={{ margin: '8px 0 0' }}><b>Percentage:</b> {r.result === 'INCOMPLETE' ? '-' : r.pct.toFixed(1) + '%'} &nbsp; <b>Grade:</b> {r.grade} &nbsp; <b>Position:</b> {r.rank || '-'} &nbsp; <b>Result:</b> {r.result}</p>
+                  return <tr key={s}><td>{s}</td><td className="c">{max}</td><td className="c">{passMark}</td><td className="c">{v === 'A' ? 'Absent' : v}</td><td className={'c ' + (f ? 'fail' : '')}>{v === '' ? '' : f ? 'Fail' : 'Pass'}</td></tr>; })}
+                  <tr><td><b>Total</b></td><td className="c"><b>{subs.length * max}</b></td><td></td><td className="c"><b>{r.total}</b></td><td></td></tr></tbody></table>
+              <table className="csum"><tbody><tr>
+                <td><b>Percentage:</b> {r.result === 'INCOMPLETE' ? '-' : r.pct.toFixed(1) + '%'}</td>
+                <td><b>Grade:</b> {r.grade}</td>
+                <td><b>Position:</b> {r.rank || '-'}</td>
+                <td><b>Result:</b> {r.result === 'INCOMPLETE' ? 'PENDING' : r.result}</td>
+              </tr></tbody></table>
+              <p className="remark"><b>Remarks:</b> {remarkOf(r)}{r.fails.length ? ' — failed in ' + r.fails.join(', ') : ''}</p>
               <div className="sig"><span>Class Teacher</span><span>Head Master</span></div>
             </div>
           ))
