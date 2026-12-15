@@ -1,7 +1,8 @@
 'use client';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import seed from '../lib/seed';
-import { CLASSES, subjectsFor, gradeOf } from '../lib/subjects';
+import Link from 'next/link';
+import seed from '../../lib/seed';
+import { CLASSES, subjectsFor, gradeOf } from '../../lib/subjects';
 
 const KEY = 'gbhs-result-v1';
 const MIGRATED_KEY = 'gbhs-neon-migrated-v1';
@@ -42,11 +43,14 @@ const Chip = ({ r }) => (
     {r.result === 'PASS' ? 'PASS' : r.result === 'FAIL' ? `FAIL (${r.fails.length})` : 'PENDING'}
   </span>
 );
+const STAFF_PIN = 'gbhs2026';
+const GATE_KEY = 'gbhs-staff-ok';
 const NAV = [
   ['students', '👥', 'Students'],
   ['marks', '✏️', 'Marks entry'],
   ['results', '📊', 'Results'],
   ['print', '🖨️', 'Print'],
+  ['inquiries', '✉️', 'Inquiries'],
   ['settings', '⚙️', 'Settings / Backup'],
 ];
 const medal = (n) => (n === 1 ? '🥇' : n === 2 ? '🥈' : n === 3 ? '🥉' : '');
@@ -63,6 +67,10 @@ export default function Page() {
   const [warn, setWarn] = useState('');
   const [open, setOpen] = useState(false);
   const [printDate, setPrintDate] = useState('');
+  const [gate, setGate] = useState('checking');
+  const [pin, setPin] = useState('');
+  const [pinErr, setPinErr] = useState('');
+  const [inquiries, setInquiries] = useState([]);
 
   const queueRef = useRef(emptyQueue());
   const timerRef = useRef(null);
@@ -157,6 +165,22 @@ export default function Page() {
     },
     [flushNow]
   );
+
+  useEffect(() => {
+    try {
+      setGate(sessionStorage.getItem(GATE_KEY) === '1' ? 'ok' : 'need');
+    } catch {
+      setGate('need');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'inquiries') return;
+    fetch('/api/inquiry', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => setInquiries(d.inquiries || []))
+      .catch(() => setInquiries([]));
+  }, [tab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -423,6 +447,17 @@ export default function Page() {
     scheduleFlush(0);
   };
 
+  const unlock = (e) => {
+    e.preventDefault();
+    if (pin.trim() === STAFF_PIN) {
+      try { sessionStorage.setItem(GATE_KEY, '1'); } catch {}
+      setGate('ok');
+      setPinErr('');
+    } else {
+      setPinErr('Incorrect staff PIN.');
+    }
+  };
+
   const stats = useMemo(() => {
     const c = results.filter((r) => r.result !== 'INCOMPLETE');
     const ps = c.filter((r) => r.result === 'PASS');
@@ -430,14 +465,38 @@ export default function Page() {
       rate: c.length ? Math.round((ps.length / c.length) * 100) : 0, top: [...ps].sort((a, b) => b.total - a.total)[0] };
   }, [results, list]);
 
+  if (gate !== 'ok') {
+    return (
+      <div className="portal-root">
+        <div className="gate">
+          <form className="gate-card" onSubmit={unlock}>
+            <h1>Staff portal</h1>
+            <p>Marks, rosters and printing for {DEF_CFG.school}.</p>
+            {gate === 'checking' ? <p>Checking session…</p> : (
+              <>
+                <label>Staff PIN
+                  <input type="password" value={pin} onChange={(e) => setPin(e.target.value)} autoFocus />
+                </label>
+                {pinErr && <div className="warn">⚠ {pinErr}</div>}
+                <button className="pri" type="submit">Enter office</button>
+                <div className="hint">Default PIN: gbhs2026 — change this in production.</div>
+              </>
+            )}
+            <Link className="site-link" href="/">← Back to school website</Link>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <>
+    <div className="portal-root">
       <div className="no-print app">
         {open && <div className="scrim" onClick={() => setOpen(false)} />}
         <aside className={'side ' + (open ? 'open' : '')}>
           <div className="brand">
             <div className="logo">GB</div>
-            <div><b>GBHS Results</b><small>Thari Mirwah</small></div>
+            <div><b>GBHS Office</b><small>Thari Mirwah</small></div>
           </div>
           <div className="side-sec">Menu</div>
           <nav className="menu">
@@ -455,7 +514,10 @@ export default function Page() {
               </button>
             ))}
           </div>
-          <div className="side-foot">{cfg.exam}</div>
+          <div className="side-foot">
+            {cfg.exam}
+            <div><Link className="site-link" href="/" style={{ color: '#fff' }}>School website</Link></div>
+          </div>
         </aside>
         <main className="main">
         <div className="bar">
@@ -576,6 +638,26 @@ export default function Page() {
             </div>
           )}
 
+          {tab === 'inquiries' && (
+            <div className="scroll"><table>
+              <thead><tr><th>When</th><th>Name</th><th>Phone</th><th>Email</th><th>Class</th><th>Message</th></tr></thead>
+              <tbody>
+                {inquiries.length === 0 ? (
+                  <tr><td colSpan={6}>No admission messages yet. They appear here when a parent uses Contact on the website.</td></tr>
+                ) : inquiries.map((q) => (
+                  <tr key={q.id}>
+                    <td>{q.created_at ? new Date(q.created_at).toLocaleString('en-GB') : ''}</td>
+                    <td className="nm">{q.name}</td>
+                    <td>{q.phone}</td>
+                    <td>{q.email}</td>
+                    <td>{q.class_interest}</td>
+                    <td>{q.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+
           {tab === 'settings' && (
             <div style={{ display: 'grid', gap: 10, maxWidth: 520 }}>
               <label>School name <input style={{ width: '100%' }} value={cfg.school} onChange={(e) => updateCfg({ school: e.target.value })} /></label>
@@ -653,6 +735,6 @@ export default function Page() {
           ))
         )}
       </div>
-    </>
+    </div>
   );
 }

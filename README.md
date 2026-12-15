@@ -1,10 +1,29 @@
-# GBHS Result System (Next.js + Neon Postgres)
+# GBHS Thari Mirwah — school website & result office
+
+Premium public website for Government Boys High School, Thari Mirwah, with the existing Neon-backed examination office behind a staff PIN.
 
 ```bash
 npm install
-npm run db:setup   # apply db/schema.sql & seed initial class rosters into Neon Postgres
-npm run dev        # open http://localhost:3000
+npm run db:setup   # schema + class rosters in Neon Postgres
+npm run dev        # http://localhost:3000
 ```
 
-- All students, marks, and exam settings are stored in **Neon Lakebase Postgres** (`DATABASE_URL` in `.env.local`), with a local browser cache and JSON backup/restore under **Settings / Backup**.
-- Database schema is in `db/schema.sql`, initial class rosters (`VI-A` ... `X-B`) are in `lib/seed.js`, and subject/grading rules are in `lib/subjects.js`.
+## Public site
+
+- Home, About, Academics, Admissions, Campus, Notices, Contact
+- **Results** — parent lookup by class + seat number (`/results`)
+- Admission / office messages stored in Postgres (`inquiries`)
+
+## Staff portal
+
+- `/portal` — students, marks entry, class results, print cards/sheets, backup, inquiries inbox
+- Default staff PIN: `gbhs2026` (session only; change before public use)
+- Data lives in Neon (`DATABASE_URL` in `.env.local`) with a browser cache
+
+## Project map
+
+- `app/(site)/` — public pages
+- `app/portal/` — examination office
+- `lib/db.js` — Postgres state, public result lookup, inquiries
+- `lib/subjects.js` — classes, papers, grades
+- `lib/school.js` — school copy used on the website
