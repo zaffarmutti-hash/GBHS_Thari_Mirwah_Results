@@ -1,5 +1,18 @@
 import { fetchFullState, applyPatch, replaceFullState } from '../../../lib/db';
 
+export const dynamic = 'force-dynamic';
+
+function errorResponse(label, err) {
+  console.error(`${label} failed:`, err.message);
+  if (err?.code === 'NO_DB_URL') {
+    return Response.json(
+      { error: 'DATABASE_URL is missing in Vercel Environment Variables', code: 'NO_DB_URL' },
+      { status: 503 }
+    );
+  }
+  return Response.json({ error: label }, { status: 500 });
+}
+
 export async function GET() {
   try {
     const state = await fetchFullState();
@@ -7,8 +20,7 @@ export async function GET() {
       headers: { 'Cache-Control': 'no-store' },
     });
   } catch (err) {
-    console.error('GET /api/state failed:', err.message);
-    return Response.json({ error: 'Failed to load data from database' }, { status: 500 });
+    return errorResponse('Failed to load data from database', err);
   }
 }
 
@@ -18,8 +30,7 @@ export async function PATCH(request) {
     await applyPatch(patch);
     return Response.json({ ok: true });
   } catch (err) {
-    console.error('PATCH /api/state failed:', err.message);
-    return Response.json({ error: 'Failed to save changes to database' }, { status: 500 });
+    return errorResponse('Failed to save changes to database', err);
   }
 }
 
@@ -33,7 +44,6 @@ export async function PUT(request) {
     const state = await fetchFullState();
     return Response.json(state);
   } catch (err) {
-    console.error('PUT /api/state failed:', err.message);
-    return Response.json({ error: 'Failed to restore backup to database' }, { status: 500 });
+    return errorResponse('Failed to restore backup to database', err);
   }
 }

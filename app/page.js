@@ -56,6 +56,7 @@ export default function Page() {
   const [cfg, setCfg] = useState(DEF_CFG);
   const [ready, setReady] = useState(false);
   const [sync, setSync] = useState('loading'); // 'loading' | 'saving' | 'synced' | 'error'
+  const [syncMsg, setSyncMsg] = useState('');
   const [cls, setCls] = useState('X-A');
   const [tab, setTab] = useState('marks');
   const [mode, setMode] = useState('cards');
@@ -104,7 +105,12 @@ export default function Page() {
         body: JSON.stringify(payload),
         keepalive,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        setSyncMsg(errBody?.code === 'NO_DB_URL' ? 'Set DATABASE_URL in Vercel' : 'DB sync failed');
+        throw new Error(`HTTP ${res.status}`);
+      }
+      setSyncMsg('');
       inflightRef.current = false;
 
       const next = queueRef.current;
@@ -169,9 +175,14 @@ export default function Page() {
     (async () => {
       try {
         const res = await fetch('/api/state', { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          if (!cancelled) setSyncMsg(errBody?.code === 'NO_DB_URL' ? 'Set DATABASE_URL in Vercel' : 'DB sync failed');
+          throw new Error(`HTTP ${res.status}`);
+        }
         const remote = await res.json();
         if (cancelled) return;
+        setSyncMsg('');
 
         const alreadyMigrated = localStorage.getItem(MIGRATED_KEY) === '1';
         if (!alreadyMigrated && remote?.meta?.markCount === 0 && hasLocalWork(localParsed)) {
@@ -452,8 +463,40 @@ export default function Page() {
           <div><h1>Class {cls} · {NAV.find((n) => n[0] === tab)[2]}</h1><small>{cfg.school} · {cfg.exam}</small></div>
           <div className="sync-wrap">
             {sync === 'error' ? (
-              <button className="sync err" onClick={() => flushNow(false)} title="Click to retry saving to Neon database">
-                ⚠ DB sync failed · Retry
+              <button
+                className="sync err"
+                onClick={async () => {
+                  const q = queueRef.current;
+                  const hasPending =
+                    q.cfg ||
+                    q.deleteStudents.size > 0 ||
+                    q.upsertStudents.size > 0 ||
+                    q.clearClassMarks.size > 0 ||
+                    q.upsertMarks.size > 0;
+                  if (hasPending) {
+                    flushNow(false);
+                  } else {
+                    setSync('loading');
+                    try {
+                      const r = await fetch('/api/state', { cache: 'no-store' });
+                      if (!r.ok) {
+                        const eb = await r.json().catch(() => ({}));
+                        setSyncMsg(eb?.code === 'NO_DB_URL' ? 'Set DATABASE_URL in Vercel' : 'DB sync failed');
+                        throw new Error(`HTTP ${r.status}`);
+                      }
+                      const remote = await r.json();
+                      setDb(remote.db);
+                      setCfg({ ...DEF_CFG, ...remote.cfg });
+                      setSyncMsg('');
+                      setSync('synced');
+                    } catch {
+                      setSync('error');
+                    }
+                  }
+                }}
+                title="Click to retry connecting to Neon database"
+              >
+                ⚠ {syncMsg || 'DB sync failed'} · Retry
               </button>
             ) : (
               <span className={'sync ' + sync}>
