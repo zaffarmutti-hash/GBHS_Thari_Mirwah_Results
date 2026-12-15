@@ -82,8 +82,10 @@ export default function Page() {
   const [open, setOpen] = useState(false);
   const [printDate, setPrintDate] = useState('');
   const [gate, setGate] = useState('checking');
-  const [pin, setPin] = useState('');
-  const [pinErr, setPinErr] = useState('');
+  const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [authError, setAuthError] = useState('');
   const [inquiries, setInquiries] = useState([]);
   const [register, setRegister] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -264,12 +266,14 @@ export default function Page() {
       .then(async (response) => {
         const body = await response.json();
         if (!response.ok) throw new Error(body.error || 'Could not verify staff session.');
-        if (!cancelled) setGate(body.authenticated ? 'ok' : 'need');
+        if (!cancelled) {
+          setGate(body.authenticated ? (body.mustChange ? 'change' : 'ok') : 'need');
+        }
       })
       .catch((err) => {
         if (cancelled) return;
         setGate('need');
-        setPinErr(err.message || 'Could not verify staff session.');
+        setAuthError(err.message || 'Could not verify staff session.');
       });
     return () => {
       cancelled = true;
@@ -572,22 +576,54 @@ export default function Page() {
 
   const unlock = async (e) => {
     e.preventDefault();
-    setPinErr('');
+    setAuthError('');
+    setGate('checking');
     try {
       const response = await fetch('/api/staff-session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({ password }),
       });
       const body = await response.json();
       if (!response.ok) {
-        setPinErr(body.error || 'Could not verify staff PIN.');
+        setAuthError(body.error || 'Could not verify staff password.');
+        setGate('need');
         return;
       }
-      setPin('');
+      setPassword('');
+      setGate(body.mustChange ? 'change' : 'ok');
+    } catch {
+      setAuthError('Could not verify staff password. Try again.');
+      setGate('need');
+    }
+  };
+
+  const changePassword = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    if (newPassword !== confirmPassword) {
+      setAuthError('The new passwords do not match.');
+      return;
+    }
+    setGate('checking');
+    try {
+      const response = await fetch('/api/staff-session', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: newPassword, confirmPassword }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        setAuthError(body.error || 'Could not change password.');
+        setGate('change');
+        return;
+      }
+      setNewPassword('');
+      setConfirmPassword('');
       setGate('ok');
     } catch {
-      setPinErr('Could not verify staff PIN. Try again.');
+      setAuthError('Could not change password. Try again.');
+      setGate('change');
     }
   };
 
@@ -604,8 +640,10 @@ export default function Page() {
       const response = await fetch('/api/staff-session', { method: 'DELETE' });
       if (!response.ok) throw new Error('Could not end the staff session.');
       setGate('need');
-      setPin('');
-      setPinErr('');
+      setPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setAuthError('');
     } catch {
       setGate('ok');
       setSyncMsg('Could not lock the staff session. Try again.');
@@ -654,11 +692,17 @@ export default function Page() {
   if (gate !== 'ok') {
     return (
       <StaffGate
-        pin={pin}
-        setPin={setPin}
-        pinErr={pinErr}
+        password={password}
+        setPassword={setPassword}
+        newPassword={newPassword}
+        setNewPassword={setNewPassword}
+        confirmPassword={confirmPassword}
+        setConfirmPassword={setConfirmPassword}
+        error={authError}
         checking={gate === 'checking'}
+        mustChange={gate === 'change'}
         onUnlock={unlock}
+        onChangePassword={changePassword}
       />
     );
   }

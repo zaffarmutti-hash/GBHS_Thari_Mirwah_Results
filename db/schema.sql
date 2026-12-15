@@ -103,3 +103,11 @@ CREATE TABLE IF NOT EXISTS teachers (
 
 CREATE INDEX IF NOT EXISTS idx_teachers_order
   ON teachers (sort_order, id);
+
+CREATE TABLE IF NOT EXISTS staff_credentials (
+  id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  password_salt TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  must_change BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
