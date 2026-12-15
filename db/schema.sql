@@ -1,4 +1,4 @@
--- GBHS Result System schema for Neon Lakebase Postgres
+-- GBHS Result System & General Register schema for Neon Lakebase Postgres
 
 CREATE TABLE IF NOT EXISTS app_settings (
   id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -39,3 +39,67 @@ CREATE TABLE IF NOT EXISTS inquiries (
   message TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS general_register (
+  id TEXT PRIMARY KEY,
+  sr_no INTEGER NOT NULL DEFAULT 0,
+  docstatus SMALLINT NOT NULL DEFAULT 1,
+  gr_no TEXT NOT NULL DEFAULT '',
+  student_name TEXT NOT NULL DEFAULT '',
+  father_name TEXT NOT NULL DEFAULT '',
+  cnic_bform TEXT NOT NULL DEFAULT '',
+  gender TEXT NOT NULL DEFAULT 'Male',
+  religion TEXT NOT NULL DEFAULT 'Islam',
+  guardian_cnic TEXT NOT NULL DEFAULT '',
+  semis_code TEXT NOT NULL DEFAULT '415060805',
+  class_section TEXT NOT NULL DEFAULT 'A',
+  student_class TEXT NOT NULL DEFAULT '',
+  dob TEXT NOT NULL DEFAULT '',
+  contact_number TEXT NOT NULL DEFAULT '',
+  mother_tongue TEXT NOT NULL DEFAULT '',
+  admission_date TEXT NOT NULL DEFAULT '',
+  leaving_date TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Active',
+  remarks TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_gr_no
+  ON general_register (gr_no);
+
+CREATE INDEX IF NOT EXISTS idx_gr_class
+  ON general_register (student_class, class_section);
+
+CREATE INDEX IF NOT EXISTS idx_gr_sr
+  ON general_register (sr_no);
+
+ALTER TABLE general_register ADD COLUMN IF NOT EXISTS leaving_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE general_register ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Active';
+ALTER TABLE general_register ADD COLUMN IF NOT EXISTS remarks TEXT NOT NULL DEFAULT '';
+ALTER TABLE general_register ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '';
+ALTER TABLE general_register ADD COLUMN IF NOT EXISTS caste TEXT NOT NULL DEFAULT '';
+ALTER TABLE general_register ADD COLUMN IF NOT EXISTS last_school TEXT NOT NULL DEFAULT '';
+ALTER TABLE general_register ADD COLUMN IF NOT EXISTS reason_leaving TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS teachers (
+  id TEXT PRIMARY KEY,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  emp_no TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  father_name TEXT NOT NULL DEFAULT '',
+  cnic TEXT NOT NULL DEFAULT '',
+  gender TEXT NOT NULL DEFAULT 'Male',
+  designation TEXT NOT NULL DEFAULT '',
+  bps TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  qualification TEXT NOT NULL DEFAULT '',
+  date_of_birth TEXT NOT NULL DEFAULT '',
+  joining_date TEXT NOT NULL DEFAULT '',
+  contact TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Active',
+  remarks TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_teachers_order
+  ON teachers (sort_order, id);

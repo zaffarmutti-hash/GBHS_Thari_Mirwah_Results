@@ -15,7 +15,7 @@ export default function Header() {
           <span>
             <a href={`mailto:${SCHOOL.email}`}>{SCHOOL.email}</a>
             {' · '}
-            <Link href="/portal">Staff portal</Link>
+            <Link href="/portal">Secured office</Link>
           </span>
         </div>
       </div>

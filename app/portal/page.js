@@ -3,6 +3,12 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import seed from '../../lib/seed';
 import { CLASSES, subjectsFor, gradeOf } from '../../lib/subjects';
+import { SCHOOL } from '../../lib/school';
+import { downloadCsv, parseCsv, toCsv } from '../../lib/csv';
+import StaffGate from '../../components/StaffGate';
+import GeneralRegister from '../../components/GeneralRegister';
+import TeacherRecords from '../../components/TeacherRecords';
+import IdentityCards from '../../components/IdentityCards';
 
 const KEY = 'gbhs-result-v1';
 const MIGRATED_KEY = 'gbhs-neon-migrated-v1';
@@ -43,16 +49,24 @@ const Chip = ({ r }) => (
     {r.result === 'PASS' ? 'PASS' : r.result === 'FAIL' ? `FAIL (${r.fails.length})` : 'PENDING'}
   </span>
 );
-const STAFF_PIN = 'gbhs2026';
-const GATE_KEY = 'gbhs-staff-ok';
 const NAV = [
-  ['students', '👥', 'Students'],
+  ['register', '📒', 'General Register'],
+  ['teachers', '🧑‍🏫', 'Teachers'],
+  ['students', '👥', 'Exam roster'],
   ['marks', '✏️', 'Marks entry'],
   ['results', '📊', 'Results'],
-  ['print', '🖨️', 'Print'],
+  ['cards', '🪪', 'ID cards'],
+  ['print', '🖨️', 'Result print'],
   ['inquiries', '✉️', 'Inquiries'],
   ['settings', '⚙️', 'Settings / Backup'],
 ];
+const EXAM_TABS = new Set(['students', 'marks', 'results', 'print']);
+const emptyOffice = () => ({
+  upsertRegister: new Map(),
+  deleteRegister: new Set(),
+  upsertTeachers: new Map(),
+  deleteTeachers: new Set(),
+});
 const medal = (n) => (n === 1 ? '🥇' : n === 2 ? '🥈' : n === 3 ? '🥉' : '');
 
 export default function Page() {
@@ -62,7 +76,7 @@ export default function Page() {
   const [sync, setSync] = useState('loading'); // 'loading' | 'saving' | 'synced' | 'error'
   const [syncMsg, setSyncMsg] = useState('');
   const [cls, setCls] = useState('X-A');
-  const [tab, setTab] = useState('marks');
+  const [tab, setTab] = useState('register');
   const [mode, setMode] = useState('cards');
   const [warn, setWarn] = useState('');
   const [open, setOpen] = useState(false);
@@ -71,8 +85,14 @@ export default function Page() {
   const [pin, setPin] = useState('');
   const [pinErr, setPinErr] = useState('');
   const [inquiries, setInquiries] = useState([]);
+  const [register, setRegister] = useState([]);
+  const [teachers, setTeachers] = useState([]);
+  const [printRows, setPrintRows] = useState([]);
 
   const queueRef = useRef(emptyQueue());
+  const officeRef = useRef(emptyOffice());
+  const officeTimer = useRef(null);
+  const officeInflight = useRef(false);
   const timerRef = useRef(null);
   const inflightRef = useRef(false);
 
@@ -166,23 +186,117 @@ export default function Page() {
     [flushNow]
   );
 
-  useEffect(() => {
+  const flushOffice = useCallback(async (keepalive = false) => {
+    if (officeTimer.current) {
+      clearTimeout(officeTimer.current);
+      officeTimer.current = null;
+    }
+    const q = officeRef.current;
+    const payload = {
+      deleteRegister: Array.from(q.deleteRegister),
+      upsertRegister: Array.from(q.upsertRegister.values()),
+      deleteTeachers: Array.from(q.deleteTeachers),
+      upsertTeachers: Array.from(q.upsertTeachers.values()),
+    };
+    const hasWork =
+      payload.deleteRegister.length ||
+      payload.upsertRegister.length ||
+      payload.deleteTeachers.length ||
+      payload.upsertTeachers.length;
+    if (!hasWork) return;
+    if (officeInflight.current && !keepalive) {
+      officeTimer.current = setTimeout(() => flushOffice(false), 250);
+      return;
+    }
+    officeRef.current = emptyOffice();
+    officeInflight.current = true;
+    setSync('saving');
     try {
-      setGate(sessionStorage.getItem(GATE_KEY) === '1' ? 'ok' : 'need');
+      const res = await fetch('/api/office', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      officeInflight.current = false;
+      const next = officeRef.current;
+      const more =
+        next.deleteRegister.size ||
+        next.upsertRegister.size ||
+        next.deleteTeachers.size ||
+        next.upsertTeachers.size;
+      if (more) officeTimer.current = setTimeout(() => flushOffice(false), 150);
+      else setSync('synced');
     } catch {
-      setGate('need');
+      officeInflight.current = false;
+      const cur = officeRef.current;
+      payload.deleteRegister.forEach((id) => {
+        if (!cur.upsertRegister.has(id)) cur.deleteRegister.add(id);
+      });
+      payload.upsertRegister.forEach((r) => {
+        if (!cur.upsertRegister.has(r.id) && !cur.deleteRegister.has(r.id)) cur.upsertRegister.set(r.id, r);
+      });
+      payload.deleteTeachers.forEach((id) => {
+        if (!cur.upsertTeachers.has(id)) cur.deleteTeachers.add(id);
+      });
+      payload.upsertTeachers.forEach((r) => {
+        if (!cur.upsertTeachers.has(r.id) && !cur.deleteTeachers.has(r.id)) cur.upsertTeachers.set(r.id, r);
+      });
+      setSync('error');
+      setSyncMsg('Office records failed to save');
     }
   }, []);
 
+  const scheduleOffice = useCallback(
+    (delay = 350) => {
+      setSync('saving');
+      if (officeTimer.current) clearTimeout(officeTimer.current);
+      if (delay <= 0) flushOffice(false);
+      else officeTimer.current = setTimeout(() => flushOffice(false), delay);
+    },
+    [flushOffice]
+  );
+
   useEffect(() => {
-    if (tab !== 'inquiries') return;
+    let cancelled = false;
+    fetch('/api/staff-session', { cache: 'no-store' })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || 'Could not verify staff session.');
+        if (!cancelled) setGate(body.authenticated ? 'ok' : 'need');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setGate('need');
+        setPinErr(err.message || 'Could not verify staff session.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (gate !== 'ok') return;
+    fetch('/api/office', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.register)) setRegister(d.register);
+        if (Array.isArray(d.teachers)) setTeachers(d.teachers);
+      })
+      .catch(() => {});
+  }, [gate]);
+
+  useEffect(() => {
+    if (gate !== 'ok' || tab !== 'inquiries') return;
     fetch('/api/inquiry', { cache: 'no-store' })
       .then((r) => r.json())
       .then((d) => setInquiries(d.inquiries || []))
       .catch(() => setInquiries([]));
-  }, [tab]);
+  }, [gate, tab]);
 
   useEffect(() => {
+    if (gate !== 'ok') return;
     let cancelled = false;
     let localParsed = null;
     try {
@@ -241,15 +355,23 @@ export default function Page() {
     })();
 
     const onHide = () => {
-      if (document.visibilityState === 'hidden') flushNow(true);
+      if (document.visibilityState === 'hidden') {
+        flushNow(true);
+        flushOffice(true);
+      }
+    };
+    const onPageHide = () => {
+      flushNow(true);
+      flushOffice(true);
     };
     window.addEventListener('visibilitychange', onHide);
-    window.addEventListener('pagehide', () => flushNow(true));
+    window.addEventListener('pagehide', onPageHide);
     return () => {
       cancelled = true;
       window.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
     };
-  }, [flushNow]);
+  }, [flushNow, flushOffice, gate]);
 
   useEffect(() => {
     if (ready) {
@@ -392,9 +514,10 @@ export default function Page() {
     return rows;
   }, [list, marks, subs, max, passMark]);
 
-  const doPrint = (m) => {
+  const doPrint = (m, rows) => {
     setPrintDate(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' }));
     setMode(m);
+    if (rows) setPrintRows(rows);
     setTimeout(() => window.print(), 200);
   };
   const exportJson = () => {
@@ -447,14 +570,24 @@ export default function Page() {
     scheduleFlush(0);
   };
 
-  const unlock = (e) => {
+  const unlock = async (e) => {
     e.preventDefault();
-    if (pin.trim() === STAFF_PIN) {
-      try { sessionStorage.setItem(GATE_KEY, '1'); } catch {}
+    setPinErr('');
+    try {
+      const response = await fetch('/api/staff-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        setPinErr(body.error || 'Could not verify staff PIN.');
+        return;
+      }
+      setPin('');
       setGate('ok');
-      setPinErr('');
-    } else {
-      setPinErr('Incorrect staff PIN.');
+    } catch {
+      setPinErr('Could not verify staff PIN. Try again.');
     }
   };
 
@@ -465,27 +598,68 @@ export default function Page() {
       rate: c.length ? Math.round((ps.length / c.length) * 100) : 0, top: [...ps].sort((a, b) => b.total - a.total)[0] };
   }, [results, list]);
 
+  const lockPortal = async () => {
+    setGate('checking');
+    try {
+      const response = await fetch('/api/staff-session', { method: 'DELETE' });
+      if (!response.ok) throw new Error('Could not end the staff session.');
+      setGate('need');
+      setPin('');
+      setPinErr('');
+    } catch {
+      setGate('ok');
+      setSyncMsg('Could not lock the staff session. Try again.');
+    }
+  };
+
+  const exportRosterCsv = () => {
+    const cols = [
+      { key: 'class_name', label: 'Class' },
+      { key: 'seat', label: 'Seat No' },
+      { key: 'name', label: 'Name of student' },
+      { key: 'father', label: "Father's name" },
+    ];
+    const rows = [];
+    CLASSES.forEach((c) => (db.students[c] || []).forEach((s) => rows.push({ class_name: c, seat: s.seat, name: s.name, father: s.father })));
+    downloadCsv('gbhs-exam-roster.csv', toCsv(rows, cols));
+  };
+
+  const importRosterCsv = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    f.text()
+      .then((t) => {
+        const parsed = parseCsv(t);
+        if (!parsed.length) throw new Error('empty');
+        if (!confirm(`Replace the exam roster with ${parsed.length} CSV rows? Marks for matching classes stay unless students are new.`)) return;
+        const next = initDb();
+        parsed.forEach((row, i) => {
+          const c = row.class_name || row.student_class || cls;
+          if (!next.students[c]) next.students[c] = [];
+          next.students[c].push({
+            id: `${c}-imp-${i}-${Date.now()}`,
+            seat: row.seat || '',
+            name: row.student_name || row.name || '',
+            father: row.father_name || row.father || '',
+          });
+        });
+        Object.keys(db.marks).forEach((c) => { next.marks[c] = db.marks[c]; });
+        setDb(next);
+        pushFullStateToDb(next, cfg);
+      })
+      .catch(() => alert('Could not read roster CSV. Need columns: Class, Seat No, Name of student, Father\'s name.'))
+      .finally(() => { e.target.value = ''; });
+  };
+
   if (gate !== 'ok') {
     return (
-      <div className="portal-root">
-        <div className="gate">
-          <form className="gate-card" onSubmit={unlock}>
-            <h1>Staff portal</h1>
-            <p>Marks, rosters and printing for {DEF_CFG.school}.</p>
-            {gate === 'checking' ? <p>Checking session…</p> : (
-              <>
-                <label>Staff PIN
-                  <input type="password" value={pin} onChange={(e) => setPin(e.target.value)} autoFocus />
-                </label>
-                {pinErr && <div className="warn">⚠ {pinErr}</div>}
-                <button className="pri" type="submit">Enter office</button>
-                <div className="hint">Default PIN: gbhs2026 — change this in production.</div>
-              </>
-            )}
-            <Link className="site-link" href="/">← Back to school website</Link>
-          </form>
-        </div>
-      </div>
+      <StaffGate
+        pin={pin}
+        setPin={setPin}
+        pinErr={pinErr}
+        checking={gate === 'checking'}
+        onUnlock={unlock}
+      />
     );
   }
 
@@ -496,7 +670,10 @@ export default function Page() {
         <aside className={'side ' + (open ? 'open' : '')}>
           <div className="brand">
             <div className="logo">GB</div>
-            <div><b>GBHS Office</b><small>Thari Mirwah</small></div>
+            <div>
+              <b>GBHS Office</b>
+              <small>SEMIS {SCHOOL.semis}</small>
+            </div>
           </div>
           <div className="side-sec">Menu</div>
           <nav className="menu">
@@ -506,23 +683,32 @@ export default function Page() {
               </button>
             ))}
           </nav>
-          <div className="side-sec">Classes</div>
-          <div className="cls">
-            {CLASSES.map((c) => (
-              <button key={c} className={c === cls ? 'on' : ''} onClick={() => { setCls(c); setOpen(false); }}>
-                {c}<i>{(db.students[c] || []).length}</i>
-              </button>
-            ))}
-          </div>
+          {EXAM_TABS.has(tab) && (
+            <>
+              <div className="side-sec">Exam classes</div>
+              <div className="cls">
+                {CLASSES.map((c) => (
+                  <button key={c} className={c === cls ? 'on' : ''} onClick={() => { setCls(c); setOpen(false); }}>
+                    {c}<i>{(db.students[c] || []).length}</i>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <div className="side-foot">
-            {cfg.exam}
+            {SCHOOL.department}
+            <div>{cfg.exam}</div>
             <div><Link className="site-link" href="/" style={{ color: '#fff' }}>School website</Link></div>
+            <button className="lock-btn" onClick={lockPortal}>Lock portal</button>
           </div>
         </aside>
         <main className="main">
         <div className="bar">
           <button className="burger" onClick={() => setOpen(true)} aria-label="Open menu">☰</button>
-          <div><h1>Class {cls} · {NAV.find((n) => n[0] === tab)[2]}</h1><small>{cfg.school} · {cfg.exam}</small></div>
+          <div>
+            <h1>{EXAM_TABS.has(tab) ? `Class ${cls} · ` : ''}{NAV.find((n) => n[0] === tab)[2]}</h1>
+            <small>{cfg.school} · SEMIS {SCHOOL.semis} · {SCHOOL.district}</small>
+          </div>
           <div className="sync-wrap">
             {sync === 'error' ? (
               <button
@@ -568,6 +754,28 @@ export default function Page() {
           </div>
         </div>
         <div className="wrap">
+          {tab === 'register' && (
+            <GeneralRegister
+              rows={register}
+              setRows={setRegister}
+              queue={officeRef}
+              scheduleFlush={scheduleOffice}
+              onPrint={doPrint}
+            />
+          )}
+          {tab === 'teachers' && (
+            <TeacherRecords
+              rows={teachers}
+              setRows={setTeachers}
+              queue={officeRef}
+              scheduleFlush={scheduleOffice}
+              onPrint={doPrint}
+            />
+          )}
+          {tab === 'cards' && (
+            <IdentityCards register={register} teachers={teachers} onPrint={doPrint} />
+          )}
+          {EXAM_TABS.has(tab) && (
           <div className="tiles">
             <div className="tile"><span>Students</span><b>{stats.n}</b></div>
             <div className="tile"><span>Marks completed</span><b>{stats.done}<i>/{stats.n}</i></b></div>
@@ -576,6 +784,7 @@ export default function Page() {
             <div className="tile"><span>Pass rate</span><b>{stats.rate}%</b></div>
             <div className="tile w"><span>Class topper</span><b className="sm">{stats.top ? `${stats.top.name} (${stats.top.total})` : '—'}</b></div>
           </div>
+          )}
           {tab === 'students' && (
             <>
               <div className="row"><button className="pri" onClick={addStu}>+ Add student</button></div>
@@ -665,8 +874,10 @@ export default function Page() {
               <label>Maximum marks per subject (up to 100) <input type="number" min="1" max="100" value={cfg.max} onChange={(e) => updateCfg({ max: e.target.value })} /></label>
               <label>Pass percentage per subject <input type="number" min="1" max="100" value={cfg.pass} onChange={(e) => updateCfg({ pass: e.target.value })} /></label>
               <div className="row">
-                <button onClick={exportJson}>Download backup (JSON)</button>
-                <label>Restore backup: <input type="file" accept="application/json" onChange={importJson} /></label>
+                <button onClick={exportJson}>Download exam backup (JSON)</button>
+                <label className="file-btn">Restore JSON<input type="file" accept="application/json" onChange={importJson} /></label>
+                <button onClick={exportRosterCsv}>Export exam roster CSV</button>
+                <label className="file-btn">Import exam roster CSV<input type="file" accept=".csv,text/csv" onChange={importRosterCsv} /></label>
               </div>
               <div className="row">
                 <button onClick={() => pushFullStateToDb(db, cfg)}>Force full sync to Neon DB</button>
@@ -681,7 +892,7 @@ export default function Page() {
 
       {/* ---------- print layouts ---------- */}
       <div className="print-only">
-        {mode === 'sheet' ? (
+        {mode === 'sheet' && (
           <div className="sheet">
             <h2>{cfg.school}</h2>
             <h3>{cfg.exam} — Result Sheet</h3>
@@ -709,8 +920,8 @@ export default function Page() {
             <div className="legend">Grades: A-1 80%+ · A 70%+ · B 60%+ · C 50%+ · D 40%+ · E 33%+ · F below 33% · A = Absent · Underlined marks = below pass marks</div>
             <div className="sig"><span>Class Teacher</span><span>Examination In-charge</span><span>Head Master</span></div>
           </div>
-        ) : (
-          results.map((r) => (
+        )}
+        {mode === 'cards' && results.map((r) => (
             <div className="card" key={r.id}>
               <h2>{cfg.school}</h2><h3>{cfg.exam} — Result Card</h3>
               <div className="cinfo">
@@ -733,6 +944,116 @@ export default function Page() {
               <div className="sig"><span>Class Teacher</span><span>Head Master</span></div>
             </div>
           ))
+        }
+        {mode === 'gr-sheet' && (
+          <div className="sheet">
+            <h2>{SCHOOL.province} — {SCHOOL.department}</h2>
+            <h3>{cfg.school} — General Register</h3>
+            <div className="meta">
+              <span><b>SEMIS:</b> {SCHOOL.semis}</span>
+              <span><b>District:</b> {SCHOOL.district}</span>
+              <span><b>Date:</b> {printDate}</span>
+              <span><b>Records:</b> {printRows.length}</span>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>S.No</th><th>GR No</th><th>Name of student</th><th>Father&apos;s name</th><th>B-Form</th><th>Gender</th>
+                  <th>Class</th><th>Sec</th><th>DOB</th><th>Admission</th><th>Leaving</th><th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {printRows.map((r, i) => (
+                  <tr key={r.id}>
+                    <td className="c">{r.sr_no || i + 1}</td>
+                    <td>{r.gr_no}</td>
+                    <td>{r.student_name}</td>
+                    <td>{r.father_name}</td>
+                    <td>{r.cnic_bform}</td>
+                    <td>{r.gender}</td>
+                    <td>{r.student_class}</td>
+                    <td className="c">{r.class_section}</td>
+                    <td>{r.dob}</td>
+                    <td>{r.admission_date}</td>
+                    <td>{r.leaving_date}</td>
+                    <td>{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="sig"><span>Class Teacher</span><span>In-charge / Clerk</span><span>Head Master</span></div>
+          </div>
+        )}
+        {mode === 'teacher-sheet' && (
+          <div className="sheet">
+            <h2>{SCHOOL.province} — {SCHOOL.department}</h2>
+            <h3>{cfg.school} — Teachers&apos; service register</h3>
+            <div className="meta">
+              <span><b>SEMIS:</b> {SCHOOL.semis}</span>
+              <span><b>Date:</b> {printDate}</span>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>S.No</th><th>Emp. No</th><th>Name</th><th>Father</th><th>CNIC</th><th>Designation</th>
+                  <th>BPS</th><th>Subject</th><th>Qualification</th><th>Joining</th><th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {printRows.map((r, i) => (
+                  <tr key={r.id}>
+                    <td className="c">{i + 1}</td>
+                    <td>{r.emp_no}</td>
+                    <td>{r.name}</td>
+                    <td>{r.father_name}</td>
+                    <td>{r.cnic}</td>
+                    <td>{r.designation}</td>
+                    <td className="c">{r.bps}</td>
+                    <td>{r.subject}</td>
+                    <td>{r.qualification}</td>
+                    <td>{r.joining_date}</td>
+                    <td>{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="sig"><span>Head Clerk</span><span>Head Master</span></div>
+          </div>
+        )}
+        {(mode === 'id-students' || mode === 'id-teachers') && (
+          <div className="id-sheet">
+            {printRows.map((r) => (
+              <div className="id-card" key={r.id}>
+                <div className="id-top">
+                  <span>{SCHOOL.province}</span>
+                  <b>{SCHOOL.short}</b>
+                  <span>SEMIS {SCHOOL.semis}</span>
+                </div>
+                <div className="id-mid">
+                  <div className="id-photo">Photo</div>
+                  <div className="id-meta">
+                    <b>{r.student_name || r.name || '—'}</b>
+                    <span>{r.father_name ? `S/O ${r.father_name}` : r.designation || '—'}</span>
+                    {mode === 'id-students' ? (
+                      <>
+                        <span>GR {r.gr_no || '——'} · {r.student_class || ''} {r.class_section || ''}</span>
+                        <span>DOB {r.dob || '——'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{r.emp_no || ''} · BPS {r.bps || '—'}</span>
+                        <span>{r.subject || r.qualification || ''}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="id-bot">
+                  <span>{SCHOOL.place}, {SCHOOL.district}</span>
+                  <span>Head Master</span>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>

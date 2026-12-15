@@ -1,4 +1,5 @@
 import { fetchFullState, applyPatch, replaceFullState } from '../../../lib/db';
+import { isStaffAuthenticated, unauthorizedStaffResponse } from '../../../lib/staff-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,7 +14,8 @@ function errorResponse(label, err) {
   return Response.json({ error: label }, { status: 500 });
 }
 
-export async function GET() {
+export async function GET(request) {
+  if (!isStaffAuthenticated(request)) return unauthorizedStaffResponse();
   try {
     const state = await fetchFullState();
     return Response.json(state, {
@@ -25,6 +27,7 @@ export async function GET() {
 }
 
 export async function PATCH(request) {
+  if (!isStaffAuthenticated(request)) return unauthorizedStaffResponse();
   try {
     const patch = await request.json();
     await applyPatch(patch);
@@ -35,6 +38,7 @@ export async function PATCH(request) {
 }
 
 export async function PUT(request) {
+  if (!isStaffAuthenticated(request)) return unauthorizedStaffResponse();
   try {
     const body = await request.json();
     if (!body?.db?.students || typeof body.db.students !== 'object') {

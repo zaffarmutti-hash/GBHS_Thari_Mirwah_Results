@@ -17,7 +17,7 @@ npm run dev        # http://localhost:3000
 ## Staff portal
 
 - `/portal` — students, marks entry, class results, print cards/sheets, backup, inquiries inbox
-- Default staff PIN: `gbhs2026` (session only; change before public use)
+- Configure `STAFF_PIN` (at least 12 characters) and `STAFF_SESSION_SECRET` (at least 32 random characters) in `.env.local` and your deployment environment. Never commit either value.
 - Data lives in Neon (`DATABASE_URL` in `.env.local`) with a browser cache
 
 ## Project map

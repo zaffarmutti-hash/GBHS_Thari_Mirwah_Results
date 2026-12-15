@@ -1,0 +1,178 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import { GR_COLUMNS, blankGr, SEMIS, rowFromCsv } from '../lib/office-fields';
+import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
+
+const PAGE = 40;
+
+export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, onPrint }) {
+  const [q, setQ] = useState('');
+  const [klass, setKlass] = useState('all');
+  const [status, setStatus] = useState('all');
+  const [page, setPage] = useState(0);
+
+  const classes = useMemo(() => {
+    const set = new Set(rows.map((r) => r.student_class).filter(Boolean));
+    return ['all', ...Array.from(set).sort()];
+  }, [rows]);
+
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (klass !== 'all' && r.student_class !== klass) return false;
+      if (status !== 'all' && (r.status || 'Active') !== status) return false;
+      if (!needle) return true;
+      return [r.gr_no, r.student_name, r.father_name, r.cnic_bform, r.contact_number, r.sr_no]
+        .join(' ')
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [rows, q, klass, status]);
+
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
+  const safePage = Math.min(page, pages - 1);
+  const slice = filtered.slice(safePage * PAGE, safePage * PAGE + PAGE);
+  const active = rows.filter((r) => (r.status || 'Active') === 'Active').length;
+
+  const patch = (id, key, value) => {
+    setRows((list) => {
+      const next = list.map((r) => (r.id === id ? { ...r, [key]: value } : r));
+      const row = next.find((r) => r.id === id);
+      if (row) queue.current.upsertRegister.set(id, row);
+      return next;
+    });
+    scheduleFlush(400);
+  };
+
+  const addRow = () => {
+    const maxSr = rows.reduce((m, r) => Math.max(m, Number(r.sr_no) || 0), 0);
+    const row = blankGr({
+      id: `gr-${Date.now()}`,
+      sr_no: maxSr + 1,
+      semis_code: SEMIS,
+      student_class: klass === 'all' ? '' : klass,
+    });
+    setRows((list) => [...list, row]);
+    queue.current.upsertRegister.set(row.id, row);
+    scheduleFlush(50);
+    setPage(Math.floor(rows.length / PAGE));
+    setQ('');
+    setStatus('all');
+  };
+
+  const delRow = (id) => {
+    if (!confirm('Remove this student from the General Register?')) return;
+    setRows((list) => list.filter((r) => r.id !== id));
+    queue.current.upsertRegister.delete(id);
+    queue.current.deleteRegister.add(id);
+    scheduleFlush(0);
+  };
+
+  const exportCsv = () => {
+    downloadCsv('gbhs-general-register.csv', toCsv(filtered, GR_COLUMNS));
+  };
+
+  const importCsv = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    f.text()
+      .then((t) => {
+        const parsed = parseCsv(t).map((obj, i) => rowFromCsv(obj, 'gr', i));
+        if (!parsed.length) throw new Error('empty');
+        const replace = confirm(
+          `Import ${parsed.length} General Register rows?\nOK = replace all GR records\nCancel = append`
+        );
+        if (replace) {
+          setRows(parsed);
+          queue.current.deleteRegister.clear();
+          queue.current.upsertRegister.clear();
+          fetch('/api/office', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ register: parsed }),
+          }).catch(() => alert('Could not save imported register to the database.'));
+        } else {
+          setRows((list) => {
+            parsed.forEach((r) => queue.current.upsertRegister.set(r.id, r));
+            return [...list, ...parsed];
+          });
+          scheduleFlush(0);
+        }
+      })
+      .catch(() => alert('Could not read that CSV file. Use the exported template headers.'))
+      .finally(() => {
+        e.target.value = '';
+      });
+  };
+
+  return (
+    <>
+      <div className="tiles">
+        <div className="tile"><span>GR students</span><b>{rows.length}</b></div>
+        <div className="tile g"><span>Active</span><b>{active}</b></div>
+        <div className="tile"><span>Shown</span><b>{filtered.length}</b></div>
+        <div className="tile w"><span>SEMIS</span><b className="sm">{SEMIS}</b></div>
+      </div>
+      <p className="note">Sindh school General Register (admission register) — GR number, B-Form, parent CNIC, class, dates of admission and leaving. Same fields used in SEMIS-style school records.</p>
+      <div className="row">
+        <input placeholder="Search GR no, name, father, B-Form…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} style={{ minWidth: 220 }} />
+        <select value={klass} onChange={(e) => { setKlass(e.target.value); setPage(0); }}>
+          {classes.map((c) => <option key={c} value={c}>{c === 'all' ? 'All classes' : c}</option>)}
+        </select>
+        <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}>
+          <option value="all">All status</option>
+          <option>Active</option>
+          <option>Left</option>
+          <option>Transferred</option>
+          <option>Struck off</option>
+        </select>
+        <button className="pri" onClick={addRow}>+ Admit student</button>
+        <button onClick={exportCsv}>Export CSV</button>
+        <label className="file-btn">Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
+        <button onClick={() => onPrint('gr-sheet', filtered)}>Print register</button>
+        <button onClick={() => onPrint('id-students', filtered)}>Print student cards</button>
+      </div>
+      <div className="scroll" style={{ maxHeight: '62vh' }}>
+        <table className="grid gr-table">
+          <thead>
+            <tr>
+              {GR_COLUMNS.map((c) => <th key={c.key}>{c.label}</th>)}
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {slice.length === 0 ? (
+              <tr><td colSpan={GR_COLUMNS.length + 1}>No register rows match these filters. Admit a student or import a CSV.</td></tr>
+            ) : slice.map((r) => (
+              <tr key={r.id}>
+                {GR_COLUMNS.map((c) => (
+                  <td key={c.key}>
+                    {c.key === 'gender' || c.key === 'status' || c.key === 'religion' ? (
+                      <select value={r[c.key] || ''} onChange={(e) => patch(r.id, c.key, e.target.value)}>
+                        {(c.key === 'gender' ? ['Male', 'Female'] : c.key === 'religion' ? ['Islam', 'Hindu', 'Christian', 'Other'] : ['Active', 'Left', 'Transferred', 'Struck off']).map((o) => (
+                          <option key={o}>{o}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={r[c.key] ?? ''}
+                        onChange={(e) => patch(r.id, c.key, c.key === 'sr_no' ? e.target.value.replace(/\D/g, '') : e.target.value)}
+                      />
+                    )}
+                  </td>
+                ))}
+                <td className="c"><button className="del" onClick={() => delRow(r.id)}>Delete</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="row" style={{ marginTop: 10 }}>
+        <button disabled={safePage <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>Previous</button>
+        <span>Page {safePage + 1} / {pages}</span>
+        <button disabled={safePage >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</button>
+      </div>
+    </>
+  );
+}

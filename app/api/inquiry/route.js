@@ -1,8 +1,10 @@
 import { listInquiries, saveInquiry } from '../../../lib/db';
+import { isStaffAuthenticated, unauthorizedStaffResponse } from '../../../lib/staff-auth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request) {
+  if (!isStaffAuthenticated(request)) return unauthorizedStaffResponse();
   try {
     const rows = await listInquiries();
     return Response.json({ inquiries: rows }, { headers: { 'Cache-Control': 'no-store' } });

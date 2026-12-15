@@ -6,7 +6,9 @@ import seed from '../lib/seed.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const rawUrl = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
+const rawUrl = (process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || '')
+  .trim()
+  .replace(/^['"]|['"]$/g, '');
 if (!rawUrl) {
   console.error('Missing DATABASE_URL in environment (.env.local).');
   process.exit(1);
@@ -56,23 +58,64 @@ async function main() {
         values
       );
     }
-    console.log(`Seeded ${placeholders.length} students into Neon Postgres.`);
+    console.log(`Seeded ${placeholders.length} exam roster students into Neon Postgres.`);
   } else {
-    console.log(`Database already has ${count} students — preserving existing records.`);
+    console.log(`Exam roster already has ${count} students — preserving existing records.`);
   }
 
-  const perClass = await sql.query(
-    `SELECT class_name, COUNT(*)::int AS count
-     FROM students
-     GROUP BY class_name
-     ORDER BY class_name`
-  );
-  console.log('Students in database by class:');
-  for (const row of perClass) {
-    console.log(`  ${row.class_name}: ${row.count}`);
+  // Seed General Register (1,536 records) if empty
+  const grSeedPath = path.join(__dirname, '..', 'lib', 'gr-seed.json');
+  if (fs.existsSync(grSeedPath)) {
+    const [{ grCount }] = await sql.query('SELECT COUNT(*)::int AS "grCount" FROM general_register');
+    if (grCount === 0) {
+      const grRows = JSON.parse(fs.readFileSync(grSeedPath, 'utf8'));
+      const chunkSize = 250;
+      for (let i = 0; i < grRows.length; i += chunkSize) {
+        const chunk = grRows.slice(i, i + chunkSize);
+        const vals = [];
+        const ph = chunk.map((r, j) => {
+          const b = j * 17;
+          vals.push(
+            r.id,
+            r.sr_no,
+            r.docstatus,
+            r.gr_no,
+            r.student_name,
+            r.father_name,
+            r.cnic_bform,
+            r.gender,
+            r.religion,
+            r.guardian_cnic,
+            r.semis_code,
+            r.class_section,
+            r.student_class,
+            r.dob,
+            r.contact_number,
+            r.mother_tongue,
+            r.admission_date
+          );
+          return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10}, $${b + 11}, $${b + 12}, $${b + 13}, $${b + 14}, $${b + 15}, $${b + 16}, $${b + 17})`;
+        });
+        await sql.query(
+          `INSERT INTO general_register (
+             id, sr_no, docstatus, gr_no, student_name, father_name, cnic_bform,
+             gender, religion, guardian_cnic, semis_code, class_section, student_class,
+             dob, contact_number, mother_tongue, admission_date
+           )
+           VALUES ${ph.join(', ')}
+           ON CONFLICT (id) DO NOTHING`,
+          vals
+        );
+      }
+      console.log(`Seeded ${grRows.length} General Register student records into Neon Postgres.`);
+    } else {
+      console.log(`General Register already has ${grCount} records — preserving existing records.`);
+    }
   }
-  const [{ total }] = await sql.query('SELECT COUNT(*)::int AS total FROM students');
-  console.log(`Total students in Neon database: ${total}`);
+
+  const [{ totalStu }] = await sql.query('SELECT COUNT(*)::int AS "totalStu" FROM students');
+  const [{ totalGr }] = await sql.query('SELECT COUNT(*)::int AS "totalGr" FROM general_register');
+  console.log(`Summary -> Exam Roster: ${totalStu} students | General Register: ${totalGr} students`);
 }
 
 main().catch((err) => {
