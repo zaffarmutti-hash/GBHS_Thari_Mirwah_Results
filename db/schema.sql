@@ -111,3 +111,17 @@ CREATE TABLE IF NOT EXISTS staff_credentials (
   must_change BOOLEAN NOT NULL DEFAULT TRUE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS subject_teacher_pins (
+  id TEXT PRIMARY KEY,
+  teacher_name TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL,
+  allowed_classes TEXT NOT NULL DEFAULT '*',
+  pin_salt TEXT NOT NULL,
+  pin_hash TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_subject_pins_subject
+  ON subject_teacher_pins (subject, active);

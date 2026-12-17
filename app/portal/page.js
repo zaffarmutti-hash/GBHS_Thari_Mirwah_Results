@@ -2,13 +2,16 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import seed from '../../lib/seed';
-import { CLASSES, subjectsFor, gradeOf } from '../../lib/subjects';
+import { ALL_SUBJECTS, CLASSES, classesForSubject, subjectsFor, gradeOf } from '../../lib/subjects';
 import { SCHOOL } from '../../lib/school';
 import { downloadCsv, parseCsv, toCsv } from '../../lib/csv';
 import StaffGate from '../../components/StaffGate';
 import GeneralRegister from '../../components/GeneralRegister';
 import TeacherRecords from '../../components/TeacherRecords';
 import IdentityCards from '../../components/IdentityCards';
+import SingleSubjectEntry from '../../components/SingleSubjectEntry';
+import SubjectPinsManager from '../../components/SubjectPinsManager';
+import SubjectTeacherDesk from '../../components/SubjectTeacherDesk';
 
 const KEY = 'gbhs-result-v1';
 const MIGRATED_KEY = 'gbhs-neon-migrated-v1';
@@ -54,6 +57,7 @@ const NAV = [
   ['teachers', '🧑‍🏫', 'Teachers'],
   ['students', '👥', 'Exam roster'],
   ['marks', '✏️', 'Marks entry'],
+  ['subject-pins', '🔑', 'Subject PINs'],
   ['results', '📊', 'Results'],
   ['cards', '🪪', 'ID cards'],
   ['print', '🖨️', 'Result print'],
@@ -91,6 +95,11 @@ export default function Page() {
   const [confirmPin, setConfirmPin] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
   const [pinNotice, setPinNotice] = useState({ type: '', text: '' });
+  const [loginMode, setLoginMode] = useState('office');
+  const [loginSubject, setLoginSubject] = useState('Urdu');
+  const [subjectDesk, setSubjectDesk] = useState(null);
+  const [markSub, setMarkSub] = useState('all');
+  const [subPrintMeta, setSubPrintMeta] = useState({ subject: '', classLabel: '', teacherName: '' });
   const [inquiries, setInquiries] = useState([]);
   const [register, setRegister] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -267,13 +276,50 @@ export default function Page() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/staff-session', { cache: 'no-store' })
-      .then(async (response) => {
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.error || 'Could not verify staff session.');
-        if (!cancelled) {
-          setGate(body.authenticated ? (body.mustChange ? 'change' : 'ok') : 'need');
+    let preferSubject = false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qSub = params.get('subject');
+      if (qSub && ALL_SUBJECTS.includes(qSub)) {
+        setLoginSubject(qSub);
+        setLoginMode('subject');
+        preferSubject = true;
+      } else if (params.get('mode') === 'subject') {
+        setLoginMode('subject');
+        preferSubject = true;
+      }
+    } catch {}
+
+    Promise.all([
+      fetch('/api/staff-session', { cache: 'no-store' }).then(async (r) => ({
+        ok: r.ok,
+        body: await r.json().catch(() => ({})),
+      })),
+      fetch('/api/subject-marks?check=1', { cache: 'no-store' }).then(async (r) => ({
+        ok: r.ok,
+        body: await r.json().catch(() => ({})),
+      })),
+    ])
+      .then(([staffRes, subRes]) => {
+        if (cancelled) return;
+        if (!staffRes.ok) {
+          throw new Error(staffRes.body?.error || 'Could not verify staff session.');
         }
+        if (preferSubject && subRes.ok && subRes.body?.authenticated) {
+          setSubjectDesk(subRes.body);
+          setGate('subject');
+          return;
+        }
+        if (staffRes.body?.authenticated) {
+          setGate(staffRes.body.mustChange ? 'change' : 'ok');
+          return;
+        }
+        if (subRes.ok && subRes.body?.authenticated) {
+          setSubjectDesk(subRes.body);
+          setGate('subject');
+          return;
+        }
+        setGate('need');
       })
       .catch((err) => {
         if (cancelled) return;
@@ -603,6 +649,31 @@ export default function Page() {
     }
   };
 
+  const unlockSubject = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setGate('checking');
+    try {
+      const response = await fetch('/api/subject-marks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subject: loginSubject, pin: password }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        setAuthError(body.error || 'Could not verify Subject Teacher PIN.');
+        setGate('need');
+        return;
+      }
+      setPassword('');
+      setSubjectDesk(body);
+      setGate('subject');
+    } catch {
+      setAuthError('Could not verify Subject Teacher PIN. Try again.');
+      setGate('need');
+    }
+  };
+
   const changePassword = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -744,6 +815,67 @@ export default function Page() {
       .finally(() => { e.target.value = ''; });
   };
 
+  const singleSubClasses = useMemo(
+    () => (markSub === 'all' ? [] : classesForSubject(markSub)),
+    [markSub]
+  );
+
+  const singleSubStudents = useMemo(() => {
+    if (markSub === 'all') return [];
+    const out = [];
+    for (const c of singleSubClasses) {
+      for (const s of db.students[c] || []) {
+        out.push({ ...s, cls: c });
+      }
+    }
+    return out;
+  }, [db.students, markSub, singleSubClasses]);
+
+  const getSingleSubMark = useCallback(
+    (stu) => (db.marks[stu.cls]?.[stu.id]?.[markSub]) ?? '',
+    [db.marks, markSub]
+  );
+
+  const saveSingleSubMark = useCallback(
+    (stu, val) => {
+      if (markSub === 'all') return;
+      setDb((d) => ({
+        ...d,
+        marks: {
+          ...d.marks,
+          [stu.cls]: {
+            ...(d.marks[stu.cls] || {}),
+            [stu.id]: {
+              ...((d.marks[stu.cls] || {})[stu.id] || {}),
+              [markSub]: val,
+            },
+          },
+        },
+      }));
+      queueRef.current.upsertMarks.set(`${stu.id}::${markSub}`, {
+        studentId: stu.id,
+        subject: markSub,
+        mark: val,
+      });
+      scheduleFlush(350);
+    },
+    [markSub, scheduleFlush]
+  );
+
+  if (gate === 'subject' && subjectDesk) {
+    return (
+      <SubjectTeacherDesk
+        initialData={subjectDesk}
+        onSignOut={() => {
+          setSubjectDesk(null);
+          setPassword('');
+          setAuthError('');
+          setGate('need');
+        }}
+      />
+    );
+  }
+
   if (gate !== 'ok') {
     return (
       <StaffGate
@@ -753,10 +885,18 @@ export default function Page() {
         setNewPassword={setNewPassword}
         confirmPassword={confirmPassword}
         setConfirmPassword={setConfirmPassword}
+        loginMode={loginMode}
+        setLoginMode={(m) => {
+          setLoginMode(m);
+          setAuthError('');
+        }}
+        loginSubject={loginSubject}
+        setLoginSubject={setLoginSubject}
         error={authError}
         checking={gate === 'checking'}
         mustChange={gate === 'change'}
         onUnlock={unlock}
+        onUnlockSubject={unlockSubject}
         onChangePassword={changePassword}
       />
     );
@@ -782,7 +922,7 @@ export default function Page() {
               </button>
             ))}
           </nav>
-          {EXAM_TABS.has(tab) && (
+          {EXAM_TABS.has(tab) && !(tab === 'marks' && markSub !== 'all') && (
             <>
               <div className="side-sec">Exam classes</div>
               <div className="cls">
@@ -805,7 +945,11 @@ export default function Page() {
         <div className="bar">
           <button className="burger" onClick={() => setOpen(true)} aria-label="Open menu">☰</button>
           <div>
-            <h1>{EXAM_TABS.has(tab) ? `Class ${cls} · ` : ''}{NAV.find((n) => n[0] === tab)[2]}</h1>
+            <h1>
+              {tab === 'marks' && markSub !== 'all'
+                ? `Marks entry · ${markSub} (All ${markSub} classes)`
+                : `${EXAM_TABS.has(tab) ? `Class ${cls} · ` : ''}${NAV.find((n) => n[0] === tab)[2]}`}
+            </h1>
             <small>{cfg.school} · SEMIS {SCHOOL.semis} · {SCHOOL.district}</small>
           </div>
           <div className="sync-wrap">
@@ -890,7 +1034,16 @@ export default function Page() {
           {tab === 'cards' && (
             <IdentityCards register={register} teachers={teachers} onPrint={doPrint} />
           )}
-          {EXAM_TABS.has(tab) && (
+          {tab === 'subject-pins' && (
+            <SubjectPinsManager
+              teachers={teachers}
+              onOpenSingleSubject={(s) => {
+                setMarkSub(s);
+                setTab('marks');
+              }}
+            />
+          )}
+          {EXAM_TABS.has(tab) && !(tab === 'marks' && markSub !== 'all') && (
           <div className="tiles">
             <div className="tile"><span>Students</span><b>{stats.n}</b></div>
             <div className="tile"><span>Marks completed</span><b>{stats.done}<i>/{stats.n}</i></b></div>
@@ -919,25 +1072,70 @@ export default function Page() {
 
           {tab === 'marks' && (
             <>
-              <div className="note">Marks <b>0 – {max}</b> · Pass mark: <b>{passMark}</b> · <b>2 digits auto-jump</b> to next student · <kbd>00</kbd> = {max} (full marks) · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
-                {warn && <span className="warn">⚠ {warn}</span>}</div>
-              <div className="scroll" style={{ maxHeight: '66vh' }}><table className="grid">
-                <thead><tr><th>#</th><th>Seat</th><th>Student</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total</th><th className="c">%</th><th className="c">Grade</th><th className="c">Result</th></tr></thead>
-                <tbody>{results.map((r, ri) => (
-                  <tr key={r.id} className={r.result === 'FAIL' ? 'rf' : ''}>
-                    <td className="c">{ri + 1}</td><td>{r.seat}</td><td className="nm">{r.name}</td>
-                    {subs.map((sub, ci) => {
-                      const v = r.m[sub] ?? '';
-                      const bad = v === 'A' || (v !== '' && Number(v) < passMark);
-                      return (<td key={sub} className="c"><input className={'m ' + (v === '' ? '' : bad ? 'bad' : 'ok')} data-r={ri} data-c={ci} value={v} inputMode="numeric" maxLength={3}
-                        onChange={(e) => setMark(r.id, sub, e.target.value, ri, ci)} onKeyDown={(e) => nav(e, ri, ci)} onFocus={(e) => e.target.select()} /></td>);
-                    })}
-                    <td className="c"><b>{r.total}</b></td>
-                    <td className="c">{r.result === 'INCOMPLETE' ? '–' : r.pct.toFixed(1)}</td>
-                    <td className="c"><b>{r.grade}</b></td>
-                    <td className="c"><Chip r={r} /></td>
-                  </tr>))}</tbody>
-              </table></div>
+              <div className="row" style={{ marginBottom: 12 }}>
+                <button
+                  type="button"
+                  className={'pill ' + (markSub === 'all' ? 'on' : '')}
+                  onClick={() => setMarkSub('all')}
+                >
+                  All subjects (Class {cls})
+                </button>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                  <span>Single subject (all classes):</span>
+                  <select
+                    value={markSub}
+                    onChange={(e) => setMarkSub(e.target.value)}
+                  >
+                    <option value="all">— Select single subject —</option>
+                    {ALL_SUBJECTS.map((s) => (
+                      <option key={s} value={s}>
+                        {s} ({classesForSubject(s).length} classes)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" onClick={() => setTab('subject-pins')}>
+                  🔑 Subject Teacher PINs
+                </button>
+              </div>
+
+              {markSub !== 'all' ? (
+                <SingleSubjectEntry
+                  subject={markSub}
+                  allowedClasses={singleSubClasses}
+                  students={singleSubStudents}
+                  getMark={getSingleSubMark}
+                  onSaveMark={saveSingleSubMark}
+                  max={max}
+                  passMark={passMark}
+                  onPrintAwardList={(rows, meta) => {
+                    setSubPrintMeta(meta);
+                    doPrint('subject-sheet', rows);
+                  }}
+                />
+              ) : (
+                <>
+                  <div className="note">Marks <b>0 – {max}</b> · Pass mark: <b>{passMark}</b> · <b>2 digits auto-jump</b> to next student · <kbd>00</kbd> = {max} (full marks) · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
+                    {warn && <span className="warn">⚠ {warn}</span>}</div>
+                  <div className="scroll" style={{ maxHeight: '66vh' }}><table className="grid">
+                    <thead><tr><th>#</th><th>Seat</th><th>Student</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total</th><th className="c">%</th><th className="c">Grade</th><th className="c">Result</th></tr></thead>
+                    <tbody>{results.map((r, ri) => (
+                      <tr key={r.id} className={r.result === 'FAIL' ? 'rf' : ''}>
+                        <td className="c">{ri + 1}</td><td>{r.seat}</td><td className="nm">{r.name}</td>
+                        {subs.map((sub, ci) => {
+                          const v = r.m[sub] ?? '';
+                          const bad = v === 'A' || (v !== '' && Number(v) < passMark);
+                          return (<td key={sub} className="c"><input className={'m ' + (v === '' ? '' : bad ? 'bad' : 'ok')} data-r={ri} data-c={ci} value={v} inputMode="numeric" maxLength={3}
+                            onChange={(e) => setMark(r.id, sub, e.target.value, ri, ci)} onKeyDown={(e) => nav(e, ri, ci)} onFocus={(e) => e.target.select()} /></td>);
+                        })}
+                        <td className="c"><b>{r.total}</b></td>
+                        <td className="c">{r.result === 'INCOMPLETE' ? '–' : r.pct.toFixed(1)}</td>
+                        <td className="c"><b>{r.grade}</b></td>
+                        <td className="c"><Chip r={r} /></td>
+                      </tr>))}</tbody>
+                  </table></div>
+                </>
+              )}
             </>
           )}
 
@@ -1194,6 +1392,53 @@ export default function Page() {
               </tbody>
             </table>
             <div className="sig"><span>Head Clerk</span><span>Head Master</span></div>
+          </div>
+        )}
+        {mode === 'subject-sheet' && (
+          <div className="sheet">
+            <h2>{cfg.school}</h2>
+            <h3>{cfg.exam} — Subject Award List ({subPrintMeta.subject || markSub})</h3>
+            <div className="meta">
+              <span><b>Subject:</b> {subPrintMeta.subject || markSub}</span>
+              <span><b>Classes:</b> {subPrintMeta.classLabel}</span>
+              <span><b>Max marks:</b> {max}</span>
+              <span><b>Pass marks:</b> {passMark} ({cfg.pass}%)</span>
+              <span><b>Date:</b> {printDate}</span>
+              <span><b>Students:</b> {printRows.length}</span>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th className="c">S.No</th>
+                  <th>Class</th>
+                  <th>Seat No.</th>
+                  <th>Name of student</th>
+                  <th>Father&apos;s name</th>
+                  <th className="c">Obtained / {max}</th>
+                  <th className="c">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {printRows.map((stu, i) => {
+                  const sub = subPrintMeta.subject || markSub;
+                  const v = (db.marks[stu.cls]?.[stu.id]?.[sub]) ?? '';
+                  const pending = v === '';
+                  const bad = !pending && (v === 'A' || Number(v) < passMark);
+                  return (
+                    <tr key={stu.id}>
+                      <td className="c">{i + 1}</td>
+                      <td>{stu.cls}</td>
+                      <td>{stu.seat}</td>
+                      <td>{stu.name}</td>
+                      <td>{stu.father}</td>
+                      <td className={'c ' + (bad ? 'pf' : '')}><b>{v === 'A' ? 'Absent' : v}</b></td>
+                      <td className="c">{pending ? '' : bad ? 'Fail' : 'Pass'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div className="sig"><span>Subject Teacher</span><span>Examination In-charge</span><span>Head Master</span></div>
           </div>
         )}
         {(mode === 'id-students' || mode === 'id-teachers') && (
