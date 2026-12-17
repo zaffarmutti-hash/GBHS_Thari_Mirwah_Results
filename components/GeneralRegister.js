@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { GR_COLUMNS, blankGr, SEMIS, rowFromCsv } from '../lib/office-fields';
+import { GR_COLUMNS, blankGr, blockName, normalizeGrRow, SEMIS, rowFromCsv } from '../lib/office-fields';
 import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
 
 const PAGE = 40;
@@ -55,8 +55,10 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
   const active = rows.filter((r) => (r.status || 'Active') === 'Active').length;
 
   const patch = (id, key, value) => {
+    const cleanValue =
+      key === 'student_name' || key === 'father_name' ? blockName(value) : value;
     setRows((list) => {
-      const next = list.map((r) => (r.id === id ? { ...r, [key]: value } : r));
+      const next = list.map((r) => (r.id === id ? { ...r, [key]: cleanValue } : r));
       const row = next.find((r) => r.id === id);
       if (row) queue.current.upsertRegister.set(id, row);
       return next;
@@ -86,6 +88,21 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
     setRows((list) => list.filter((r) => r.id !== id));
     queue.current.upsertRegister.delete(id);
     queue.current.deleteRegister.add(id);
+    scheduleFlush(0);
+  };
+
+  const normalizeSequence = () => {
+    if (!confirm('Convert all student and father names to block letters and sequence S.No from 1? Existing GR numbers will not change.')) return;
+    const next = rows
+      .map(normalizeGrRow)
+      .sort((a, b) =>
+        (Number(a.sr_no) || 0) - (Number(b.sr_no) || 0) ||
+        String(a.gr_no || '').localeCompare(String(b.gr_no || ''), undefined, { numeric: true })
+      )
+      .map((r, i) => ({ ...r, sr_no: i + 1 }));
+    setRows(next);
+    queue.current.deleteRegister.clear();
+    next.forEach((r) => queue.current.upsertRegister.set(r.id, r));
     scheduleFlush(0);
   };
 
@@ -151,6 +168,7 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
           <option>Struck off</option>
         </select>
         <button className="pri" onClick={addRow}>+ Admit student</button>
+        <button onClick={normalizeSequence}>Block letters + sequence S.No</button>
         <button onClick={exportCsv}>Export CSV</button>
         <label className="file-btn">Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
         <button onClick={() => onPrint('gr-sheet', filtered)}>Print register</button>

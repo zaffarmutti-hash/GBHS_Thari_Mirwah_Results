@@ -68,7 +68,17 @@ async function main() {
   if (fs.existsSync(grSeedPath)) {
     const [{ grCount }] = await sql.query('SELECT COUNT(*)::int AS "grCount" FROM general_register');
     if (grCount === 0) {
-      const grRows = JSON.parse(fs.readFileSync(grSeedPath, 'utf8'));
+      const grRows = JSON.parse(fs.readFileSync(grSeedPath, 'utf8'))
+        .map((r) => ({
+          ...r,
+          student_name: String(r.student_name || '').trim().replace(/\s+/g, ' ').toUpperCase(),
+          father_name: String(r.father_name || '').trim().replace(/\s+/g, ' ').toUpperCase(),
+        }))
+        .sort((a, b) =>
+          (Number(a.sr_no) || 0) - (Number(b.sr_no) || 0) ||
+          String(a.gr_no || '').localeCompare(String(b.gr_no || ''), undefined, { numeric: true })
+        )
+        .map((r, i) => ({ ...r, sr_no: i + 1 }));
       const chunkSize = 250;
       for (let i = 0; i < grRows.length; i += chunkSize) {
         const chunk = grRows.slice(i, i + chunkSize);
