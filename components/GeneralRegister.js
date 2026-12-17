@@ -1,7 +1,18 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { GR_COLUMNS, blankGr, blockName, normalizeGrRow, SEMIS, rowFromCsv } from '../lib/office-fields';
+import {
+  CURRENT_GR_CLASSES,
+  GR_ARCHIVE_CLASSES,
+  GR_COLUMNS,
+  GR_STATUS_OPTIONS,
+  blankGr,
+  blockName,
+  normalizeGrClass,
+  normalizeGrRow,
+  SEMIS,
+  rowFromCsv,
+} from '../lib/office-fields';
 import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
 
 const PAGE = 40;
@@ -15,10 +26,7 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
   const [editDraft, setEditDraft] = useState(null);
   const [editingId, setEditingId] = useState(null);
 
-  const classes = useMemo(() => {
-    const set = new Set(rows.map((r) => r.student_class).filter(Boolean));
-    return ['all', ...Array.from(set).sort()];
-  }, [rows]);
+  const classes = ['all', ...CURRENT_GR_CLASSES, ...GR_ARCHIVE_CLASSES];
 
   const sections = useMemo(() => {
     const base = klass === 'all' ? rows : rows.filter((r) => r.student_class === klass);
@@ -55,6 +63,7 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
   const safePage = Math.min(page, pages - 1);
   const slice = filtered.slice(safePage * PAGE, safePage * PAGE + PAGE);
   const active = rows.filter((r) => (r.status || 'Active') === 'Active').length;
+  const alumniCount = rows.filter((r) => r.status === 'Alumni' || r.status === 'Archived').length;
 
   const addRow = () => {
     const maxSr = rows.reduce((m, r) => Math.max(m, Number(r.sr_no) || 0), 0);
@@ -62,7 +71,7 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
       id: `gr-${Date.now()}`,
       sr_no: maxSr + 1,
       semis_code: SEMIS,
-      student_class: klass === 'all' ? '' : klass,
+      student_class: klass === 'all' || !CURRENT_GR_CLASSES.includes(klass) ? 'VI' : klass,
       class_section: sec === 'all' ? 'A' : sec,
     });
     setEditingId(null);
@@ -170,10 +179,11 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
       <div className="tiles">
         <div className="tile"><span>GR students</span><b>{rows.length}</b></div>
         <div className="tile g"><span>Active</span><b>{active}</b></div>
+        <div className="tile"><span>Alumni / Archived</span><b>{alumniCount}</b></div>
         <div className="tile"><span>Shown</span><b>{filtered.length}</b></div>
         <div className="tile w"><span>SEMIS</span><b className="sm">{SEMIS}</b></div>
       </div>
-      <p className="note">Sindh school General Register (admission register) — GR number, B-Form, parent CNIC, class, dates of admission and leaving. Same fields used in SEMIS-style school records.</p>
+      <p className="note">Active school register: Classes VI–X only. Former XI/XII records are preserved under Alumni / Archived and are not part of the active register.</p>
       <div className="row">
         <input placeholder="Search GR no, name, father, B-Form, guardian CNIC…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} style={{ minWidth: 240 }} />
         <select value={klass} onChange={(e) => { setKlass(e.target.value); setSec('all'); setPage(0); }}>
@@ -254,13 +264,32 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
                       ? ['Male', 'Female']
                       : column.key === 'religion'
                         ? ['Islam', 'Hinduism', 'Christian', 'Other']
-                        : ['Active', 'Left', 'Transferred', 'Struck off'];
+                        : GR_STATUS_OPTIONS;
                   const current = editDraft[column.key] || '';
                   const choices = current && !options.includes(current) ? [current, ...options] : options;
                   return (
                     <label key={column.key}>
                       {column.label}
                       <select value={current} onChange={(event) => updateDraft(column.key, event.target.value)}>
+                        {choices.map((option) => <option key={option} value={option}>{option}</option>)}
+                      </select>
+                    </label>
+                  );
+                }
+                if (column.key === 'student_class') {
+                  const choices = [...CURRENT_GR_CLASSES, ...GR_ARCHIVE_CLASSES];
+                  const current = editDraft[column.key] || 'VI';
+                  return (
+                    <label key={column.key}>
+                      {column.label}
+                      <select value={current} onChange={(event) => {
+                        const klass = normalizeGrClass(event.target.value);
+                        updateDraft(column.key, klass);
+                        if (klass === 'Alumni' || klass === 'Archived') {
+                          updateDraft('status', klass);
+                          updateDraft('class_section', '');
+                        }
+                      }}>
                         {choices.map((option) => <option key={option} value={option}>{option}</option>)}
                       </select>
                     </label>

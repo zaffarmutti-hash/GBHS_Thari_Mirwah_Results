@@ -73,6 +73,21 @@ async function main() {
           ...r,
           student_name: String(r.student_name || '').trim().replace(/\s+/g, ' ').toUpperCase(),
           father_name: String(r.father_name || '').trim().replace(/\s+/g, ' ').toUpperCase(),
+          student_class:
+            /\b(?:XI|XII)\b/i.test(String(r.student_class || ''))
+              ? 'Alumni'
+              : String(r.student_class || '').toUpperCase().includes('VIII') ? 'VIII'
+                : String(r.student_class || '').toUpperCase().includes('VII') ? 'VII'
+                  : String(r.student_class || '').toUpperCase().includes('IX') ? 'IX'
+                    : String(r.student_class || '').toUpperCase().includes(' VI') ? 'VI'
+                      : String(r.student_class || '').toUpperCase().includes('X') ? 'X'
+                        : '',
+          status:
+            /\b(?:XI|XII)\b/i.test(String(r.student_class || ''))
+              ? 'Alumni'
+              : r.status || 'Active',
+          class_section:
+            /\b(?:XI|XII)\b/i.test(String(r.student_class || '')) ? '' : r.class_section || '',
         }))
         .sort((a, b) =>
           (Number(a.sr_no) || 0) - (Number(b.sr_no) || 0) ||
@@ -118,6 +133,16 @@ async function main() {
         );
       }
       console.log(`Seeded ${grRows.length} General Register student records into Neon Postgres.`);
+      await sql.query(`
+        UPDATE general_register
+        SET status = 'Alumni', class_section = ''
+        WHERE student_class = 'Alumni'
+      `);
+      await sql.query(`
+        UPDATE general_register
+        SET student_class = 'VI'
+        WHERE UPPER(COALESCE(student_class, '')) LIKE '%VI%'
+      `);
     } else {
       console.log(`General Register already has ${grCount} records — preserving existing records.`);
     }
