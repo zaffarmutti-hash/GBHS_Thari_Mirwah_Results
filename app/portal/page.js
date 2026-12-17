@@ -2,7 +2,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import seed from '../../lib/seed';
-import { ALL_SUBJECTS, CLASSES, classesForSubject, subjectsFor, gradeOf } from '../../lib/subjects';
+import { ALL_SUBJECTS, CLASSES, classesForSubject, subjectsFor, subjectLimits, gradeOf } from '../../lib/subjects';
 import { SCHOOL } from '../../lib/school';
 import { downloadCsv, parseCsv, toCsv } from '../../lib/csv';
 import StaffGate from '../../components/StaffGate';
@@ -500,8 +500,9 @@ export default function Page() {
   //   - a single digit that cannot grow any more   -> jumps (e.g. max 50 and you type 6)
   //   - one-digit marks (0-9)                      -> press Enter / Tab / ArrowDown
   // Typing three digits (100) still works, it is simply never required.
-  const digitLimit = max >= 100 ? 2 : String(max).length;
   const setMark = (id, sub, raw, r, c) => {
+    const { max: subMax } = subjectLimits(cls, sub, cfg);
+    const digitLimit = subMax >= 100 ? 2 : String(subMax).length;
     const t = raw.trim().toUpperCase();
     let v = '';
     let jump = false;
@@ -511,16 +512,16 @@ export default function Page() {
     } else {
       const digits = t.replace(/\D/g, '');
       if (digits.length >= 2 && /^0+$/.test(digits)) {
-        v = String(max); // 00 => full marks
+        v = String(subMax); // 00 => full marks for this subject
         jump = true;
       } else {
         v = digits.replace(/^0+(?=\d)/, '');
-        if (v !== '' && Number(v) > max) {
-          v = String(max);
+        if (v !== '' && Number(v) > subMax) {
+          v = String(subMax);
           jump = true;
-          setWarn(`Marks cannot be more than ${max}`);
+          setWarn(`${sub} marks cannot be more than ${subMax}`);
           setTimeout(() => setWarn(''), 2200);
-        } else if (v !== '' && (digits.length >= digitLimit || Number(v) * 10 > max)) {
+        } else if (v !== '' && (digits.length >= digitLimit || Number(v) * 10 > subMax)) {
           jump = true;
         }
       }
@@ -545,6 +546,11 @@ export default function Page() {
     if (e.key === 'ArrowUp') { e.preventDefault(); focusCell(r - 1, c); }
   };
 
+  const classMaxTotal = useMemo(
+    () => subs.reduce((sum, sub) => sum + subjectLimits(cls, sub, cfg).max, 0),
+    [cls, subs, cfg]
+  );
+
   const results = useMemo(() => {
     const rows = list.map((s) => {
       const m = marks[s.id] || {};
@@ -554,18 +560,19 @@ export default function Page() {
         if (v === undefined || v === '') return;
         entered++;
         const n = v === 'A' ? 0 : Number(v);
+        const { passMark: subPass } = subjectLimits(cls, sub, cfg);
         total += n;
-        if (n < passMark) fails.push(sub);
+        if (n < subPass) fails.push(sub);
       });
       const complete = entered === subs.length;
-      const pct = (total / (subs.length * max)) * 100;
+      const pct = classMaxTotal > 0 ? (total / classMaxTotal) * 100 : 0;
       const result = !complete ? 'INCOMPLETE' : fails.length ? 'FAIL' : 'PASS';
       return { ...s, m, total, pct, grade: complete ? (fails.length ? 'F' : gradeOf(pct)) : '-', fails, result };
     });
     const ranked = rows.filter((r) => r.result === 'PASS').sort((a, b) => b.total - a.total);
     ranked.forEach((r, i) => { r.rank = i > 0 && ranked[i - 1].total === r.total ? ranked[i - 1].rank : i + 1; });
     return rows;
-  }, [list, marks, subs, max, passMark]);
+  }, [list, marks, subs, cls, cfg, classMaxTotal]);
 
   const downloadDoc = async (kind, rows, meta = {}) => {
     setPdfBusy(kind);
@@ -1124,20 +1131,24 @@ export default function Page() {
                   onSaveMark={saveSingleSubMark}
                   max={max}
                   passMark={passMark}
+                  passPct={Number(cfg.pass) || 33}
                   onPrintAwardList={(rows, meta) => downloadDoc('subject-sheet', rows, meta)}
                 />
               ) : (
                 <>
-                  <div className="note">Marks <b>0 – {max}</b> · Pass mark: <b>{passMark}</b> · <b>2 digits auto-jump</b> to next student · <kbd>00</kbd> = {max} (full marks) · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
+                  <div className="note">Marks <b>0 – {max}</b> · Pass mark: <b>{passMark}</b>
+                    {subs.includes('Urdu') && subjectLimits(cls, 'Urdu', cfg).max === 75 && <> · <b>Urdu: Max 75, Pass 17</b></>}
+                    {' '}· <b>2 digits auto-jump</b> to next student · <kbd>00</kbd> = full marks · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
                     {warn && <span className="warn">⚠ {warn}</span>}</div>
                   <div className="scroll" style={{ maxHeight: '66vh' }}><table className="grid">
-                    <thead><tr><th>#</th><th>Seat</th><th>Student</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total</th><th className="c">%</th><th className="c">Grade</th><th className="c">Result</th></tr></thead>
+                    <thead><tr><th>#</th><th>Seat</th><th>Student</th>{subs.map((s) => { const sl = subjectLimits(cls, s, cfg); return <th key={s} className="c">{s}{sl.max !== max ? <><br /><small>/{sl.max}</small></> : ''}</th>; })}<th className="c">Total</th><th className="c">%</th><th className="c">Grade</th><th className="c">Result</th></tr></thead>
                     <tbody>{results.map((r, ri) => (
                       <tr key={r.id} className={r.result === 'FAIL' ? 'rf' : ''}>
                         <td className="c">{ri + 1}</td><td>{r.seat}</td><td className="nm">{r.name}</td>
                         {subs.map((sub, ci) => {
                           const v = r.m[sub] ?? '';
-                          const bad = v === 'A' || (v !== '' && Number(v) < passMark);
+                          const { passMark: subPass } = subjectLimits(cls, sub, cfg);
+                          const bad = v === 'A' || (v !== '' && Number(v) < subPass);
                           return (<td key={sub} className="c"><input className={'m ' + (v === '' ? '' : bad ? 'bad' : 'ok')} data-r={ri} data-c={ci} value={v} inputMode="numeric" maxLength={3}
                             onChange={(e) => setMark(r.id, sub, e.target.value, ri, ci)} onKeyDown={(e) => nav(e, ri, ci)} onFocus={(e) => e.target.select()} /></td>);
                         })}
@@ -1154,7 +1165,7 @@ export default function Page() {
 
           {tab === 'results' && (
             <div className="scroll"><table className="grid">
-              <thead><tr><th>#</th><th>Seat</th><th>Student</th><th className="c">Total / {subs.length * max}</th><th className="c">%</th><th className="c">Grade</th><th className="c">Position</th><th className="c">Result</th><th>Failed in</th></tr></thead>
+              <thead><tr><th>#</th><th>Seat</th><th>Student</th><th className="c">Total / {classMaxTotal}</th><th className="c">%</th><th className="c">Grade</th><th className="c">Position</th><th className="c">Result</th><th>Failed in</th></tr></thead>
               <tbody>{results.map((r, i) => (
                 <tr key={r.id} className={r.result === 'FAIL' ? 'rf' : ''}>
                   <td className="c">{i + 1}</td><td>{r.seat}</td><td className="nm">{r.name}</td><td className="c"><b>{r.total}</b></td>

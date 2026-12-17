@@ -183,6 +183,7 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
             onSaveMark={onSaveMark}
             max={max}
             passMark={passMark}
+            passPct={Number(cfg.pass) || 33}
             teacherName={teacher.teacherName}
             onPrintAwardList={handlePrint}
             pdfBusy={pdfBusy}

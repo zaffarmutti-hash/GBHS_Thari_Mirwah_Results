@@ -62,18 +62,20 @@ export default function ResultLookup() {
           </div>
           <table className="result-table">
             <thead>
-              <tr><th>Subject</th><th>Obtained</th><th>Status</th></tr>
+              <tr><th>Subject</th><th>Max</th><th>Obtained</th><th>Status</th></tr>
             </thead>
             <tbody>
               {r.papers.map((p) => (
                 <tr key={p.subject}>
                   <td>{p.subject}</td>
+                  <td>{p.max ?? data.cfg.max}</td>
                   <td className={p.fail ? 'fail-mark' : ''}>{p.mark === 'A' ? 'Absent' : p.mark || '—'}</td>
                   <td>{p.mark === '' ? 'Pending' : p.fail ? 'Fail' : 'Pass'}</td>
                 </tr>
               ))}
               <tr>
                 <td><b>Total</b></td>
+                <td><b>{r.maxTotal}</b></td>
                 <td><b>{r.total} / {r.maxTotal}</b></td>
                 <td></td>
               </tr>
