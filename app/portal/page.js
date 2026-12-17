@@ -1039,6 +1039,7 @@ export default function Page() {
           {tab === 'teachers' && (
             <TeacherRecords
               rows={teachers}
+              officeBusy={sync === 'loading' || sync === 'saving' || officeInflight.current || officeRef.current.upsertTeachers.size > 0}
               setRows={setTeachers}
               queue={officeRef}
               scheduleFlush={scheduleOffice}

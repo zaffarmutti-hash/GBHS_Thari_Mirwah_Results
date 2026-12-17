@@ -3,12 +3,19 @@
 import { useMemo, useState } from 'react';
 import { TEACHER_COLUMNS, blankTeacher, rowFromCsv } from '../lib/office-fields';
 import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
+import TeacherLeaveRegister, { currentLeaveMonth } from './TeacherLeaveRegister';
 
 const GENDER_OPTIONS = ['Male', 'Female'];
 const STATUS_OPTIONS = ['Active', 'Transferred', 'Retired', 'On leave'];
 const DATE_KEYS = ['date_of_birth', 'joining_date'];
 
-export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, onPrint }) {
+export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, onPrint, officeBusy }) {
+  const [section, setSection] = useState('leave');
+  const [month, setMonth] = useState(currentLeaveMonth);
+  const [teacherId, setTeacherId] = useState('');
+  const [working, setWorking] = useState(false);
+  const [importMode, setImportMode] = useState('append');
+  const [officeError, setOfficeError] = useState('');
   const [q, setQ] = useState('');
   const [editDraft, setEditDraft] = useState(null);
   const [editingId, setEditingId] = useState(null);
@@ -56,45 +63,63 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
     closeModal();
   };
 
-  const delRow = (id) => {
+  const delRow = async (id) => {
     if (!confirm('Delete this teacher record?')) return;
-    setRows((list) => list.filter((r) => r.id !== id));
-    queue.current.upsertTeachers.delete(id);
-    queue.current.deleteTeachers.add(id);
-    scheduleFlush(0);
+    setWorking(true);
+    setOfficeError('');
+    try {
+      const res = await fetch('/api/office', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deleteTeachers: [id] }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error || 'Could not remove this teacher.');
+      setRows((list) => list.filter((r) => r.id !== id));
+      if (teacherId === id) setTeacherId('');
+    } catch (err) {
+      setOfficeError(err.message);
+    } finally {
+      setWorking(false);
+    }
   };
 
-  const importCsv = (e) => {
+  const importCsv = async (e) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    f.text()
-      .then((t) => {
-        const parsed = parseCsv(t).map((obj, i) => rowFromCsv(obj, 'teacher', i));
-        if (!parsed.length) throw new Error('empty');
-        const replace = confirm(`Import ${parsed.length} teacher rows?\nOK = replace all teachers\nCancel = append`);
-        if (replace) {
-          setRows(parsed);
-          fetch('/api/office', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ teachers: parsed }),
-          }).catch(() => alert('Could not save imported teachers to the database.'));
-        } else {
-          setRows((list) => {
-            parsed.forEach((r) => queue.current.upsertTeachers.set(r.id, r));
-            return [...list, ...parsed];
-          });
-          scheduleFlush(0);
-        }
-      })
-      .catch(() => alert('Could not read that CSV file.'))
-      .finally(() => {
-        e.target.value = '';
+    e.target.value = '';
+    setOfficeError('');
+    setWorking(true);
+    try {
+      const parsed = parseCsv(await f.text()).map((obj, i) => rowFromCsv(obj, 'teacher', i));
+      if (!parsed.length || parsed.some((r) => !r.name.trim())) throw new Error('Each CSV row needs a teacher name.');
+      const ids = new Set(parsed.map((r) => r.id));
+      if (ids.size !== parsed.length) throw new Error('The CSV contains duplicate teacher IDs.');
+      const replace = importMode === 'replace';
+      if (!replace && rows.some((r) => ids.has(r.id))) throw new Error('A teacher ID in this file already exists. Use replacement mode to restore a complete roster.');
+      if (replace && !confirm(`Replace the entire staff register with these ${parsed.length} teachers?`)) return;
+      const res = await fetch('/api/office', {
+        method: replace ? 'PUT' : 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(replace ? { teachers: parsed } : { upsertTeachers: parsed }),
       });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Could not save the imported teachers.');
+      setRows((list) => replace ? body.teachers : [...list, ...parsed]);
+      if (replace && !ids.has(teacherId)) setTeacherId('');
+    } catch (err) {
+      setOfficeError(err.message);
+    } finally {
+      setWorking(false);
+    }
   };
 
   return (
     <>
+      <nav className="teacher-switch" aria-label="Teacher records">
+        <button type="button" aria-pressed={section === 'leave'} onClick={() => setSection('leave')}>Leave register</button>
+        <button type="button" aria-pressed={section === 'staff'} onClick={() => setSection('staff')}>Staff register</button>
+      </nav>
+      {section === 'leave' ? (
+        <TeacherLeaveRegister key={month} teachers={rows} teacherId={teacherId} setTeacherId={setTeacherId} month={month} setMonth={setMonth} />
+      ) : <>
       <div className="tiles">
         <div className="tile"><span>Teachers</span><b>{rows.length}</b></div>
         <div className="tile g"><span>Active</span><b>{active}</b></div>
@@ -103,31 +128,39 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
       <p className="note">Staff service register — click Edit to update employee number, CNIC, designation, BPS, subject, qualification, dates, contact, and remarks.</p>
       <div className="row">
         <input placeholder="Search name, post, CNIC…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <button className="pri" onClick={addRow}>+ Add teacher</button>
-        <button onClick={() => downloadCsv('gbhs-teachers.csv', toCsv(filtered, TEACHER_COLUMNS))}>Export CSV</button>
-        <label className="file-btn">Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
+        <button className="pri" disabled={working} onClick={addRow}>+ Add teacher</button>
+        <button onClick={() => downloadCsv('gbhs-teachers.csv', toCsv(filtered, [{ key: 'id' }, ...TEACHER_COLUMNS]))}>Export CSV</button>
+        <select aria-label="CSV import mode" value={importMode} onChange={(e) => setImportMode(e.target.value)}>
+          <option value="append">Append new teachers</option><option value="replace">Replace roster</option>
+        </select>
+        <label className="file-btn">Import CSV<input disabled={working || officeBusy} type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
         <button onClick={() => onPrint('id-teachers', filtered)}>Print staff cards</button>
         <button onClick={() => onPrint('teacher-sheet', filtered)}>Print staff list</button>
       </div>
+      {officeError && <p className="leave-alert" role="alert">{officeError}</p>}
       <div className="scroll" style={{ maxHeight: '62vh' }}>
-        <table className="grid gr-table">
+        <table className="grid teacher-roster">
           <thead>
             <tr>
               <th>Name of teacher</th>
               <th>Designation</th>
+              <th>Subject</th>
+              <th>Status</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
-              <tr><td colSpan={3}>No teacher records yet. Add a teacher or import a CSV.</td></tr>
+              <tr><td colSpan={5}>{rows.length ? 'No teachers match this search.' : 'No teacher records yet. Add a teacher or import a CSV.'}</td></tr>
             ) : filtered.map((r) => (
               <tr key={r.id}>
                 <td><span className="gr-readonly">{r.name || '—'}</span></td>
                 <td><span className="gr-readonly">{r.designation || '—'}</span></td>
+                <td>{r.subject || '—'}</td><td>{r.status || 'Active'}</td>
                 <td className="c gr-actions">
-                  <button type="button" onClick={() => editRow(r)}>Edit</button>
-                  <button type="button" className="del" onClick={() => delRow(r.id)}>Delete</button>
+                  <button type="button" onClick={() => { setTeacherId(r.id); setSection('leave'); }}>View leave</button>
+                  <button type="button" disabled={working} onClick={() => editRow(r)}>Edit</button>
+                  <button type="button" disabled={working || officeBusy} className="del" onClick={() => delRow(r.id)}>Delete</button>
                 </td>
               </tr>
             ))}
@@ -166,6 +199,8 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
                     {column.label}
                     <input
                       type={DATE_KEYS.includes(column.key) ? 'date' : 'text'}
+                      required={column.key === 'name'}
+                      pattern={column.key === 'name' ? '.*\\S.*' : undefined}
                       value={editDraft[column.key] ?? ''}
                       onChange={(event) => updateDraft(column.key, event.target.value)}
                     />
@@ -180,6 +215,7 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
           </form>
         </div>
       )}
+      </>}
     </>
   );
 }

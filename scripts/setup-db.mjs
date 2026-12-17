@@ -30,6 +30,7 @@ async function main() {
   for (const stmt of statements) {
     await sql.query(stmt);
   }
+  await sql.query(fs.readFileSync(path.join(__dirname, '..', 'db', 'teacher-leaves.sql'), 'utf8'));
 
   await sql.query(
     `INSERT INTO app_settings (id, school, exam, max_marks, pass_pct)

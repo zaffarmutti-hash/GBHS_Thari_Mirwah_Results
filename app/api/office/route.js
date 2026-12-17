@@ -4,6 +4,9 @@ import { isStaffAuthenticated, unauthorizedStaffResponse } from '../../../lib/st
 export const dynamic = 'force-dynamic';
 
 function errorResponse(label, err) {
+  if (['23503', '23001'].includes(err?.code) && err.constraint === 'teacher_leaves_teacher_id_fkey') {
+    return Response.json({ error: 'Keep teachers with recorded leave in the register. You can update their service status or import records with their existing IDs.' }, { status: 409 });
+  }
   console.error(`${label} failed:`, err.message);
   if (err?.code === 'NO_DB_URL') {
     return Response.json(
