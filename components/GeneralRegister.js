@@ -9,6 +9,7 @@ const PAGE = 40;
 export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, onPrint }) {
   const [q, setQ] = useState('');
   const [klass, setKlass] = useState('all');
+  const [sec, setSec] = useState('all');
   const [status, setStatus] = useState('all');
   const [page, setPage] = useState(0);
 
@@ -17,18 +18,36 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
     return ['all', ...Array.from(set).sort()];
   }, [rows]);
 
+  const sections = useMemo(() => {
+    const base = klass === 'all' ? rows : rows.filter((r) => r.student_class === klass);
+    const set = new Set(base.map((r) => r.class_section).filter(Boolean));
+    return ['all', ...Array.from(set).sort()];
+  }, [rows, klass]);
+
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return rows.filter((r) => {
       if (klass !== 'all' && r.student_class !== klass) return false;
+      if (sec !== 'all' && r.class_section !== sec) return false;
       if (status !== 'all' && (r.status || 'Active') !== status) return false;
       if (!needle) return true;
-      return [r.gr_no, r.student_name, r.father_name, r.cnic_bform, r.contact_number, r.sr_no]
+      return [
+        r.id,
+        r.gr_no,
+        r.student_name,
+        r.father_name,
+        r.cnic_bform,
+        r.guardian_cnic,
+        r.contact_number,
+        r.caste,
+        r.address,
+        r.sr_no,
+      ]
         .join(' ')
         .toLowerCase()
         .includes(needle);
     });
-  }, [rows, q, klass, status]);
+  }, [rows, q, klass, sec, status]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
   const safePage = Math.min(page, pages - 1);
@@ -52,6 +71,7 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
       sr_no: maxSr + 1,
       semis_code: SEMIS,
       student_class: klass === 'all' ? '' : klass,
+      class_section: sec === 'all' ? 'A' : sec,
     });
     setRows((list) => [...list, row]);
     queue.current.upsertRegister.set(row.id, row);
@@ -116,9 +136,12 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
       </div>
       <p className="note">Sindh school General Register (admission register) — GR number, B-Form, parent CNIC, class, dates of admission and leaving. Same fields used in SEMIS-style school records.</p>
       <div className="row">
-        <input placeholder="Search GR no, name, father, B-Form…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} style={{ minWidth: 220 }} />
-        <select value={klass} onChange={(e) => { setKlass(e.target.value); setPage(0); }}>
+        <input placeholder="Search GR no, name, father, B-Form, guardian CNIC…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} style={{ minWidth: 240 }} />
+        <select value={klass} onChange={(e) => { setKlass(e.target.value); setSec('all'); setPage(0); }}>
           {classes.map((c) => <option key={c} value={c}>{c === 'all' ? 'All classes' : c}</option>)}
+        </select>
+        <select value={sec} onChange={(e) => { setSec(e.target.value); setPage(0); }}>
+          {sections.map((s) => <option key={s} value={s}>{s === 'all' ? 'All sections' : `Sec ${s}`}</option>)}
         </select>
         <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}>
           <option value="all">All status</option>
@@ -150,9 +173,17 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
                   <td key={c.key}>
                     {c.key === 'gender' || c.key === 'status' || c.key === 'religion' ? (
                       <select value={r[c.key] || ''} onChange={(e) => patch(r.id, c.key, e.target.value)}>
-                        {(c.key === 'gender' ? ['Male', 'Female'] : c.key === 'religion' ? ['Islam', 'Hindu', 'Christian', 'Other'] : ['Active', 'Left', 'Transferred', 'Struck off']).map((o) => (
-                          <option key={o}>{o}</option>
-                        ))}
+                        {(() => {
+                          const base =
+                            c.key === 'gender'
+                              ? ['Male', 'Female']
+                              : c.key === 'religion'
+                                ? ['Islam', 'Hinduism', 'Christian', 'Other']
+                                : ['Active', 'Left', 'Transferred', 'Struck off'];
+                          const cur = r[c.key];
+                          const opts = cur && !base.includes(cur) ? [cur, ...base] : base;
+                          return opts.map((o) => <option key={o} value={o}>{o}</option>);
+                        })()}
                       </select>
                     ) : (
                       <input

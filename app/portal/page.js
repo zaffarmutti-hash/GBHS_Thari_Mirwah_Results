@@ -765,20 +765,36 @@ export default function Page() {
                     q.upsertStudents.size > 0 ||
                     q.clearClassMarks.size > 0 ||
                     q.upsertMarks.size > 0;
-                  if (hasPending) {
-                    flushNow(false);
+                  const oq = officeRef.current;
+                  const hasOfficePending =
+                    oq.deleteRegister.size > 0 ||
+                    oq.upsertRegister.size > 0 ||
+                    oq.deleteTeachers.size > 0 ||
+                    oq.upsertTeachers.size > 0;
+                  if (hasPending || hasOfficePending) {
+                    if (hasPending) flushNow(false);
+                    if (hasOfficePending) flushOffice(false);
                   } else {
                     setSync('loading');
                     try {
-                      const r = await fetch('/api/state', { cache: 'no-store' });
+                      const [r, or] = await Promise.all([
+                        fetch('/api/state', { cache: 'no-store' }),
+                        fetch('/api/office', { cache: 'no-store' }),
+                      ]);
                       if (!r.ok) {
                         const eb = await r.json().catch(() => ({}));
                         setSyncMsg(eb?.code === 'NO_DB_URL' ? 'Set DATABASE_URL in Vercel' : 'DB sync failed');
                         throw new Error(`HTTP ${r.status}`);
                       }
-                      const remote = await r.json();
+                      if (!or.ok) {
+                        setSyncMsg('Office sync failed');
+                        throw new Error(`HTTP ${or.status}`);
+                      }
+                      const [remote, officeData] = await Promise.all([r.json(), or.json()]);
                       setDb(remote.db);
                       setCfg({ ...DEF_CFG, ...remote.cfg });
+                      if (Array.isArray(officeData.register)) setRegister(officeData.register);
+                      if (Array.isArray(officeData.teachers)) setTeachers(officeData.teachers);
                       setSyncMsg('');
                       setSync('synced');
                     } catch {
