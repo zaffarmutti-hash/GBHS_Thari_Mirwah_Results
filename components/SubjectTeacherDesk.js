@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { SCHOOL } from '../lib/school';
+import { downloadPdf } from '../lib/download-pdf';
 import SingleSubjectEntry from './SingleSubjectEntry';
 
 export default function SubjectTeacherDesk({ initialData, onSignOut }) {
@@ -10,9 +11,7 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
   const [marks, setMarks] = useState(initialData.marks || {});
   const [sync, setSync] = useState('synced'); // 'synced' | 'saving' | 'loading' | 'error'
   const [syncMsg, setSyncMsg] = useState('');
-  const [printRows, setPrintRows] = useState([]);
-  const [printMeta, setPrintMeta] = useState({ subject: teacher.subject, classLabel: '', teacherName: teacher.teacherName });
-  const [printDate, setPrintDate] = useState('');
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   const pendingRef = useRef(new Map());
   const timerRef = useRef(null);
@@ -101,13 +100,30 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
     [scheduleSave]
   );
 
-  const handlePrint = (rows, meta) => {
-    setPrintRows(rows);
-    setPrintMeta(meta);
-    setPrintDate(
-      new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' })
-    );
-    setTimeout(() => window.print(), 200);
+  const handlePrint = async (rows, meta) => {
+    if (pdfBusy) return;
+    setPdfBusy(true);
+    try {
+      await flushMarks(false);
+      for (let i = 0; i < 30 && (inflightRef.current || pendingRef.current.size > 0); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      await downloadPdf({
+        url: '/api/documents',
+        body: {
+          kind: 'subject-sheet',
+          ids: rows.map((row) => row.id).filter(Boolean),
+          subject: meta.subject || teacher.subject,
+          classLabel: meta.classLabel || teacher.allowedClasses.join(', '),
+          teacherName: meta.teacherName || teacher.teacherName,
+        },
+        fallbackName: `gbhs-award-list-${(meta.subject || teacher.subject).replace(/\s+/g, '-')}.pdf`,
+      });
+    } catch (err) {
+      alert(err.message || 'Could not download the subject award-list PDF.');
+    } finally {
+      setPdfBusy(false);
+    }
   };
 
   const signOut = async () => {
@@ -169,64 +185,11 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
             passMark={passMark}
             teacherName={teacher.teacherName}
             onPrintAwardList={handlePrint}
+            pdfBusy={pdfBusy}
           />
         </div>
       </div>
 
-      <div className="print-only">
-        <div className="sheet">
-          <h2>{cfg.school}</h2>
-          <h3>
-            {cfg.exam} — Subject Award List ({printMeta.subject || teacher.subject})
-          </h3>
-          <div className="meta">
-            <span><b>Subject:</b> {printMeta.subject || teacher.subject}</span>
-            <span><b>Classes:</b> {printMeta.classLabel || teacher.allowedClasses.join(', ')}</span>
-            {teacher.teacherName && <span><b>Subject Teacher:</b> {teacher.teacherName}</span>}
-            <span><b>Max marks:</b> {max}</span>
-            <span><b>Pass marks:</b> {passMark} ({cfg.pass}%)</span>
-            <span><b>Date:</b> {printDate}</span>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th className="c">S.No</th>
-                <th>Class</th>
-                <th>Seat No.</th>
-                <th>Name of student</th>
-                <th>Father&apos;s name</th>
-                <th className="c">Obtained / {max}</th>
-                <th className="c">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {printRows.map((stu, i) => {
-                const v = marks[stu.id] ?? '';
-                const pending = v === '';
-                const bad = !pending && (v === 'A' || Number(v) < passMark);
-                return (
-                  <tr key={stu.id}>
-                    <td className="c">{i + 1}</td>
-                    <td>{stu.cls}</td>
-                    <td>{stu.seat}</td>
-                    <td>{stu.name}</td>
-                    <td>{stu.father}</td>
-                    <td className={'c ' + (bad ? 'pf' : '')}>
-                      <b>{v === 'A' ? 'Absent' : v}</b>
-                    </td>
-                    <td className="c">{pending ? '' : bad ? 'Fail' : 'Pass'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <div className="sig">
-            <span>Subject Teacher{teacher.teacherName ? ` (${teacher.teacherName})` : ''}</span>
-            <span>Examination In-charge</span>
-            <span>Head Master</span>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

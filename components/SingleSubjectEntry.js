@@ -12,6 +12,7 @@ export default function SingleSubjectEntry({
   passMark,
   onPrintAwardList,
   teacherName = '',
+  pdfBusy = false,
 }) {
   const [classFilter, setClassFilter] = useState('all');
   const [q, setQ] = useState('');
@@ -190,6 +191,7 @@ export default function SingleSubjectEntry({
         {onPrintAwardList && (
           <button
             type="button"
+            disabled={pdfBusy}
             onClick={() =>
               onPrintAwardList(visibleRows, {
                 subject,
@@ -198,7 +200,7 @@ export default function SingleSubjectEntry({
               })
             }
           >
-            Print {subject} award list
+            {pdfBusy ? 'Preparing PDF…' : `Download ${subject} award list (PDF)`}
           </button>
         )}
       </div>
