@@ -12,6 +12,7 @@ import IdentityCards from '../../components/IdentityCards';
 import SingleSubjectEntry from '../../components/SingleSubjectEntry';
 import SubjectPinsManager from '../../components/SubjectPinsManager';
 import SubjectTeacherDesk from '../../components/SubjectTeacherDesk';
+import { downloadPdf } from '../../lib/download-pdf';
 
 const KEY = 'gbhs-result-v1';
 const MIGRATED_KEY = 'gbhs-neon-migrated-v1';
@@ -60,7 +61,7 @@ const NAV = [
   ['subject-pins', '🔑', 'Subject PINs'],
   ['results', '📊', 'Results'],
   ['cards', '🪪', 'ID cards'],
-  ['print', '🖨️', 'Result print'],
+  ['print', '🖨️', 'Downloads'],
   ['inquiries', '✉️', 'Inquiries'],
   ['settings', '⚙️', 'Settings / Backup'],
 ];
@@ -81,10 +82,9 @@ export default function Page() {
   const [syncMsg, setSyncMsg] = useState('');
   const [cls, setCls] = useState('X-A');
   const [tab, setTab] = useState('register');
-  const [mode, setMode] = useState('cards');
   const [warn, setWarn] = useState('');
   const [open, setOpen] = useState(false);
-  const [printDate, setPrintDate] = useState('');
+  const [pdfBusy, setPdfBusy] = useState('');
   const [gate, setGate] = useState('checking');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -99,11 +99,9 @@ export default function Page() {
   const [loginSubject, setLoginSubject] = useState('Urdu');
   const [subjectDesk, setSubjectDesk] = useState(null);
   const [markSub, setMarkSub] = useState('all');
-  const [subPrintMeta, setSubPrintMeta] = useState({ subject: '', classLabel: '', teacherName: '' });
   const [inquiries, setInquiries] = useState([]);
   const [register, setRegister] = useState([]);
   const [teachers, setTeachers] = useState([]);
-  const [printRows, setPrintRows] = useState([]);
 
   const queueRef = useRef(emptyQueue());
   const officeRef = useRef(emptyOffice());
@@ -569,11 +567,27 @@ export default function Page() {
     return rows;
   }, [list, marks, subs, max, passMark]);
 
-  const doPrint = (m, rows) => {
-    setPrintDate(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' }));
-    setMode(m);
-    if (rows) setPrintRows(rows);
-    setTimeout(() => window.print(), 200);
+  const downloadDoc = async (kind, rows, meta = {}) => {
+    setPdfBusy(kind);
+    try {
+      await downloadPdf({
+        url: '/api/documents',
+        body: {
+          kind,
+          class: cls,
+          ids: Array.isArray(rows) ? rows.map((r) => r.id).filter(Boolean) : undefined,
+          subject: meta.subject,
+          classLabel: meta.classLabel,
+          teacherName: meta.teacherName,
+          classes: meta.classes,
+        },
+        fallbackName: `gbhs-${kind}.pdf`,
+      });
+    } catch (err) {
+      alert(err.message || 'Could not download PDF.');
+    } finally {
+      setPdfBusy('');
+    }
   };
   const exportJson = () => {
     const a = document.createElement('a');
@@ -1019,7 +1033,7 @@ export default function Page() {
               setRows={setRegister}
               queue={officeRef}
               scheduleFlush={scheduleOffice}
-              onPrint={doPrint}
+              onPrint={downloadDoc}
             />
           )}
           {tab === 'teachers' && (
@@ -1028,11 +1042,11 @@ export default function Page() {
               setRows={setTeachers}
               queue={officeRef}
               scheduleFlush={scheduleOffice}
-              onPrint={doPrint}
+              onPrint={downloadDoc}
             />
           )}
           {tab === 'cards' && (
-            <IdentityCards register={register} teachers={teachers} onPrint={doPrint} />
+            <IdentityCards register={register} teachers={teachers} onPrint={downloadDoc} />
           )}
           {tab === 'subject-pins' && (
             <SubjectPinsManager
@@ -1108,10 +1122,7 @@ export default function Page() {
                   onSaveMark={saveSingleSubMark}
                   max={max}
                   passMark={passMark}
-                  onPrintAwardList={(rows, meta) => {
-                    setSubPrintMeta(meta);
-                    doPrint('subject-sheet', rows);
-                  }}
+                  onPrintAwardList={(rows, meta) => downloadDoc('subject-sheet', rows, meta)}
                 />
               ) : (
                 <>
@@ -1153,10 +1164,20 @@ export default function Page() {
           )}
 
           {tab === 'print' && (
-            <div className="row">
-              <button className="pri" onClick={() => doPrint('sheet')}>Print class result sheet (landscape)</button>
-              <button className="pri" onClick={() => doPrint('cards')}>Print individual result cards (2 per page)</button>
-              <span>Tip: in the print dialog choose “Save as PDF” to get a file.</span>
+            <div>
+              <p className="note">
+                Documents are prepared on the school server as PDFs with a verification QR code. They download as files — they do not open the browser print dialog.
+                {pdfBusy ? <span className="warn">Preparing {pdfBusy} PDF…</span> : null}
+              </p>
+              <div className="row">
+                <button className="pri" disabled={!!pdfBusy} onClick={() => downloadDoc('sheet')}>
+                  Download class result sheet (PDF)
+                </button>
+                <button className="pri" disabled={!!pdfBusy} onClick={() => downloadDoc('cards')}>
+                  Download result cards (PDF)
+                </button>
+              </div>
+              <p className="note">Registers, leaving certificates and ID cards are downloaded from General Register, Teachers, and ID cards.</p>
             </div>
           )}
 
@@ -1262,220 +1283,6 @@ export default function Page() {
           )}
         </div>
         </main>
-      </div>
-
-      {/* ---------- print layouts ---------- */}
-      <div className="print-only">
-        {mode === 'sheet' && (
-          <div className="sheet">
-            <h2>{cfg.school}</h2>
-            <h3>{cfg.exam} — Result Sheet</h3>
-            <div className="meta">
-              <span><b>Class:</b> {cls}</span>
-              <span><b>Max marks / subject:</b> {max}</span>
-              <span><b>Pass marks:</b> {passMark} ({cfg.pass}%)</span>
-              <span><b>Date:</b> {printDate}</span>
-            </div>
-            <table>
-              <thead><tr><th>S.No</th><th>Seat</th><th>Name</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total / {subs.length * max}</th><th className="c">%</th><th className="c">Gr.</th><th className="c">Pos.</th><th className="c">Result</th></tr></thead>
-              <tbody>{results.map((r, i) => (
-                <tr key={r.id}><td className="c">{i + 1}</td><td>{r.seat}</td><td style={{ whiteSpace: 'nowrap' }}>{r.name}</td>
-                  {subs.map((s) => { const v = r.m[s] ?? ''; const f = v === 'A' || (v !== '' && Number(v) < passMark); return <td key={s} className={'c ' + (f ? 'pf' : '')}>{v}</td>; })}
-                  <td className="c"><b>{r.total}</b></td><td className="c">{r.result === 'INCOMPLETE' ? '' : r.pct.toFixed(1)}</td><td className="c">{r.grade === '-' ? '' : r.grade}</td><td className="c">{r.rank || ''}</td><td className="c">{r.result === 'INCOMPLETE' ? '' : r.result}</td></tr>))}</tbody>
-            </table>
-            <div className="sumline">
-              <span>Total students: <b>{stats.n}</b></span>
-              <span>Result declared: <b>{stats.done}</b></span>
-              <span>Passed: <b>{stats.pass}</b></span>
-              <span>Failed: <b>{stats.fail}</b></span>
-              <span>Pass %: <b>{stats.rate}%</b></span>
-              {stats.top && <span>Topper: <b>{stats.top.name} ({stats.top.total})</b></span>}
-            </div>
-            <div className="legend">Grades: A-1 80%+ · A 70%+ · B 60%+ · C 50%+ · D 40%+ · E 33%+ · F below 33% · A = Absent · Underlined marks = below pass marks</div>
-            <div className="sig"><span>Class Teacher</span><span>Examination In-charge</span><span>Head Master</span></div>
-          </div>
-        )}
-        {mode === 'cards' && results.map((r) => (
-            <div className="card" key={r.id}>
-              <h2>{cfg.school}</h2><h3>{cfg.exam} — Result Card</h3>
-              <div className="cinfo">
-                <span><b>Name:</b> {r.name}</span>
-                <span><b>Father:</b> {r.father || '________________'}</span>
-                <span><b>Class:</b> {cls}</span>
-                <span><b>Seat No.:</b> {r.seat || '______'}</span>
-              </div>
-              <table><thead><tr><th>Subject</th><th className="c">Max</th><th className="c">Pass</th><th className="c">Obtained</th><th className="c">Status</th></tr></thead>
-                <tbody>{subs.map((s) => { const v = r.m[s] ?? ''; const f = v === 'A' || (v !== '' && Number(v) < passMark);
-                  return <tr key={s}><td>{s}</td><td className="c">{max}</td><td className="c">{passMark}</td><td className="c">{v === 'A' ? 'Absent' : v}</td><td className={'c ' + (f ? 'fail' : '')}>{v === '' ? '' : f ? 'Fail' : 'Pass'}</td></tr>; })}
-                  <tr><td><b>Total</b></td><td className="c"><b>{subs.length * max}</b></td><td></td><td className="c"><b>{r.total}</b></td><td></td></tr></tbody></table>
-              <table className="csum"><tbody><tr>
-                <td><b>Percentage:</b> {r.result === 'INCOMPLETE' ? '-' : r.pct.toFixed(1) + '%'}</td>
-                <td><b>Grade:</b> {r.grade}</td>
-                <td><b>Position:</b> {r.rank || '-'}</td>
-                <td><b>Result:</b> {r.result === 'INCOMPLETE' ? 'PENDING' : r.result}</td>
-              </tr></tbody></table>
-              <p className="remark"><b>Remarks:</b> {remarkOf(r)}{r.fails.length ? ' — failed in ' + r.fails.join(', ') : ''}</p>
-              <div className="sig"><span>Class Teacher</span><span>Head Master</span></div>
-            </div>
-          ))
-        }
-        {mode === 'gr-sheet' && (
-          <div className="sheet">
-            <h2>{SCHOOL.province} — {SCHOOL.department}</h2>
-            <h3>{cfg.school} — General Register</h3>
-            <div className="meta">
-              <span><b>SEMIS:</b> {SCHOOL.semis}</span>
-              <span><b>District:</b> {SCHOOL.district}</span>
-              <span><b>Date:</b> {printDate}</span>
-              <span><b>Records:</b> {printRows.length}</span>
-            </div>
-            <table>
-              <thead>
-                <tr>
-                  <th>S.No</th><th>GR No</th><th>Name of student</th><th>Father&apos;s name</th><th>B-Form</th><th>Gender</th>
-                  <th>Class</th><th>Sec</th><th>DOB</th><th>Admission</th><th>Leaving</th><th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {printRows.map((r, i) => (
-                  <tr key={r.id}>
-                    <td className="c">{r.sr_no || i + 1}</td>
-                    <td>{r.gr_no}</td>
-                    <td>{r.student_name}</td>
-                    <td>{r.father_name}</td>
-                    <td>{r.cnic_bform}</td>
-                    <td>{r.gender}</td>
-                    <td>{r.student_class}</td>
-                    <td className="c">{r.class_section}</td>
-                    <td>{r.dob}</td>
-                    <td>{r.admission_date}</td>
-                    <td>{r.leaving_date}</td>
-                    <td>{r.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="sig"><span>Class Teacher</span><span>In-charge / Clerk</span><span>Head Master</span></div>
-          </div>
-        )}
-        {mode === 'teacher-sheet' && (
-          <div className="sheet">
-            <h2>{SCHOOL.province} — {SCHOOL.department}</h2>
-            <h3>{cfg.school} — Teachers&apos; service register</h3>
-            <div className="meta">
-              <span><b>SEMIS:</b> {SCHOOL.semis}</span>
-              <span><b>Date:</b> {printDate}</span>
-            </div>
-            <table>
-              <thead>
-                <tr>
-                  <th>S.No</th><th>Emp. No</th><th>Name</th><th>Father</th><th>CNIC</th><th>Designation</th>
-                  <th>BPS</th><th>Subject</th><th>Qualification</th><th>Joining</th><th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {printRows.map((r, i) => (
-                  <tr key={r.id}>
-                    <td className="c">{i + 1}</td>
-                    <td>{r.emp_no}</td>
-                    <td>{r.name}</td>
-                    <td>{r.father_name}</td>
-                    <td>{r.cnic}</td>
-                    <td>{r.designation}</td>
-                    <td className="c">{r.bps}</td>
-                    <td>{r.subject}</td>
-                    <td>{r.qualification}</td>
-                    <td>{r.joining_date}</td>
-                    <td>{r.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="sig"><span>Head Clerk</span><span>Head Master</span></div>
-          </div>
-        )}
-        {mode === 'subject-sheet' && (
-          <div className="sheet">
-            <h2>{cfg.school}</h2>
-            <h3>{cfg.exam} — Subject Award List ({subPrintMeta.subject || markSub})</h3>
-            <div className="meta">
-              <span><b>Subject:</b> {subPrintMeta.subject || markSub}</span>
-              <span><b>Classes:</b> {subPrintMeta.classLabel}</span>
-              <span><b>Max marks:</b> {max}</span>
-              <span><b>Pass marks:</b> {passMark} ({cfg.pass}%)</span>
-              <span><b>Date:</b> {printDate}</span>
-              <span><b>Students:</b> {printRows.length}</span>
-            </div>
-            <table>
-              <thead>
-                <tr>
-                  <th className="c">S.No</th>
-                  <th>Class</th>
-                  <th>Seat No.</th>
-                  <th>Name of student</th>
-                  <th>Father&apos;s name</th>
-                  <th className="c">Obtained / {max}</th>
-                  <th className="c">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {printRows.map((stu, i) => {
-                  const sub = subPrintMeta.subject || markSub;
-                  const v = (db.marks[stu.cls]?.[stu.id]?.[sub]) ?? '';
-                  const pending = v === '';
-                  const bad = !pending && (v === 'A' || Number(v) < passMark);
-                  return (
-                    <tr key={stu.id}>
-                      <td className="c">{i + 1}</td>
-                      <td>{stu.cls}</td>
-                      <td>{stu.seat}</td>
-                      <td>{stu.name}</td>
-                      <td>{stu.father}</td>
-                      <td className={'c ' + (bad ? 'pf' : '')}><b>{v === 'A' ? 'Absent' : v}</b></td>
-                      <td className="c">{pending ? '' : bad ? 'Fail' : 'Pass'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <div className="sig"><span>Subject Teacher</span><span>Examination In-charge</span><span>Head Master</span></div>
-          </div>
-        )}
-        {(mode === 'id-students' || mode === 'id-teachers') && (
-          <div className="id-sheet">
-            {printRows.map((r) => (
-              <div className="id-card" key={r.id}>
-                <div className="id-top">
-                  <span>{SCHOOL.province}</span>
-                  <b>{SCHOOL.short}</b>
-                  <span>SEMIS {SCHOOL.semis}</span>
-                </div>
-                <div className="id-mid">
-                  <div className="id-photo">Photo</div>
-                  <div className="id-meta">
-                    <b>{r.student_name || r.name || '—'}</b>
-                    <span>{r.father_name ? `S/O ${r.father_name}` : r.designation || '—'}</span>
-                    {mode === 'id-students' ? (
-                      <>
-                        <span>GR {r.gr_no || '——'} · {r.student_class || ''} {r.class_section || ''}</span>
-                        <span>DOB {r.dob || '——'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>{r.emp_no || ''} · BPS {r.bps || '—'}</span>
-                        <span>{r.subject || r.qualification || ''}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <div className="id-bot">
-                  <span>{SCHOOL.place}, {SCHOOL.district}</span>
-                  <span>Head Master</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );
