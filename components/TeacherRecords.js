@@ -4,8 +4,15 @@ import { useMemo, useState } from 'react';
 import { TEACHER_COLUMNS, blankTeacher, rowFromCsv } from '../lib/office-fields';
 import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
 
+const GENDER_OPTIONS = ['Male', 'Female'];
+const STATUS_OPTIONS = ['Active', 'Transferred', 'Retired', 'On leave'];
+const DATE_KEYS = ['date_of_birth', 'joining_date'];
+
 export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, onPrint }) {
   const [q, setQ] = useState('');
+  const [editDraft, setEditDraft] = useState(null);
+  const [editingId, setEditingId] = useState(null);
+
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     if (!needle) return rows;
@@ -15,21 +22,38 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
   }, [rows, q]);
   const active = rows.filter((r) => (r.status || 'Active') === 'Active').length;
 
-  const patch = (id, key, value) => {
-    setRows((list) => {
-      const next = list.map((r, idx) => (r.id === id ? { ...r, [key]: value, sort_order: idx } : r));
-      const row = next.find((r) => r.id === id);
-      if (row) queue.current.upsertTeachers.set(id, row);
-      return next;
-    });
-    scheduleFlush(400);
+  const closeModal = () => {
+    setEditDraft(null);
+    setEditingId(null);
   };
 
   const addRow = () => {
-    const row = blankTeacher({ id: `t-${Date.now()}`, sort_order: rows.length, designation: 'HST' });
-    setRows((list) => [...list, row]);
-    queue.current.upsertTeachers.set(row.id, row);
+    setEditingId(null);
+    setEditDraft(blankTeacher({ id: `t-${Date.now()}`, sort_order: rows.length, designation: 'HST' }));
+  };
+
+  const editRow = (row) => {
+    setEditingId(row.id);
+    setEditDraft({ ...row });
+  };
+
+  const updateDraft = (key, value) => {
+    setEditDraft((draft) => (draft ? { ...draft, [key]: value } : draft));
+  };
+
+  const saveDraft = (event) => {
+    event.preventDefault();
+    if (!editDraft) return;
+    const saved = { ...editDraft, sort_order: Number(editDraft.sort_order) || 0 };
+    setRows((list) => {
+      if (editingId) {
+        return list.map((row) => (row.id === editingId ? saved : row));
+      }
+      return [...list, saved];
+    });
+    queue.current.upsertTeachers.set(saved.id, saved);
     scheduleFlush(50);
+    closeModal();
   };
 
   const delRow = (id) => {
@@ -76,7 +100,7 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
         <div className="tile g"><span>Active</span><b>{active}</b></div>
         <div className="tile"><span>Shown</span><b>{filtered.length}</b></div>
       </div>
-      <p className="note">Staff service register — employee number, CNIC, designation (HM / HST / JST / PST), BPS, subject, and joining date.</p>
+      <p className="note">Staff service register — click Edit to update employee number, CNIC, designation, BPS, subject, qualification, dates, contact, and remarks.</p>
       <div className="row">
         <input placeholder="Search name, post, CNIC…" value={q} onChange={(e) => setQ(e.target.value)} />
         <button className="pri" onClick={addRow}>+ Add teacher</button>
@@ -88,32 +112,74 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
       <div className="scroll" style={{ maxHeight: '62vh' }}>
         <table className="grid gr-table">
           <thead>
-            <tr>{TEACHER_COLUMNS.map((c) => <th key={c.key}>{c.label}</th>)}<th></th></tr>
+            <tr>
+              <th>Name of teacher</th>
+              <th>Designation</th>
+              <th></th>
+            </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
-              <tr><td colSpan={TEACHER_COLUMNS.length + 1}>No teacher records yet. Add a row or import a CSV.</td></tr>
+              <tr><td colSpan={3}>No teacher records yet. Add a teacher or import a CSV.</td></tr>
             ) : filtered.map((r) => (
               <tr key={r.id}>
-                {TEACHER_COLUMNS.map((c) => (
-                  <td key={c.key}>
-                    {c.key === 'gender' || c.key === 'status' ? (
-                      <select value={r[c.key] || ''} onChange={(e) => patch(r.id, c.key, e.target.value)}>
-                        {(c.key === 'gender' ? ['Male', 'Female'] : ['Active', 'Transferred', 'Retired', 'On leave']).map((o) => (
-                          <option key={o}>{o}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input value={r[c.key] ?? ''} onChange={(e) => patch(r.id, c.key, e.target.value)} />
-                    )}
-                  </td>
-                ))}
-                <td className="c"><button className="del" onClick={() => delRow(r.id)}>Delete</button></td>
+                <td><span className="gr-readonly">{r.name || '—'}</span></td>
+                <td><span className="gr-readonly">{r.designation || '—'}</span></td>
+                <td className="c gr-actions">
+                  <button type="button" onClick={() => editRow(r)}>Edit</button>
+                  <button type="button" className="del" onClick={() => delRow(r.id)}>Delete</button>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {editDraft && (
+        <div className="gr-modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) closeModal();
+        }}>
+          <form className="gr-edit-modal" onSubmit={saveDraft}>
+            <div className="gr-modal-head">
+              <div>
+                <b>{editingId ? 'Edit teacher record' : 'Add teacher'}</b>
+                <small>{editingId ? editDraft.name || 'Unnamed teacher' : 'Add a new staff member to the service register'}</small>
+              </div>
+              <button type="button" aria-label="Close" onClick={closeModal}>×</button>
+            </div>
+            <div className="gr-edit-grid">
+              {TEACHER_COLUMNS.map((column) => {
+                if (column.key === 'gender' || column.key === 'status') {
+                  const options = column.key === 'gender' ? GENDER_OPTIONS : STATUS_OPTIONS;
+                  const current = editDraft[column.key] || options[0];
+                  const choices = current && !options.includes(current) ? [current, ...options] : options;
+                  return (
+                    <label key={column.key}>
+                      {column.label}
+                      <select value={current} onChange={(event) => updateDraft(column.key, event.target.value)}>
+                        {choices.map((option) => <option key={option} value={option}>{option}</option>)}
+                      </select>
+                    </label>
+                  );
+                }
+                return (
+                  <label key={column.key}>
+                    {column.label}
+                    <input
+                      type={DATE_KEYS.includes(column.key) ? 'date' : 'text'}
+                      value={editDraft[column.key] ?? ''}
+                      onChange={(event) => updateDraft(column.key, event.target.value)}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+            <div className="gr-modal-actions">
+              <button type="button" onClick={closeModal}>Cancel</button>
+              <button type="submit" className="pri">{editingId ? 'Save changes' : 'Add teacher'}</button>
+            </div>
+          </form>
+        </div>
+      )}
     </>
   );
 }
