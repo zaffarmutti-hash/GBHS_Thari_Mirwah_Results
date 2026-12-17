@@ -4,10 +4,14 @@ import {
   createStaffSessionCookie,
   getStaffCredential,
   isStaffAuthConfigured,
+  isStaffAuthenticated,
   isPasswordChangeRequiredSession,
   staffSession,
   verifyStaffPassword,
 } from '../../../lib/staff-auth';
+
+const MIN_PIN_LENGTH = 6;
+const MAX_PIN_LENGTH = 128;
 
 export const dynamic = 'force-dynamic';
 
@@ -89,9 +93,11 @@ export async function PATCH(request) {
   if (!isStaffAuthConfigured()) {
     return unavailable('STAFF_SESSION_SECRET must be set to a random value of at least 32 characters.');
   }
-  if (!isPasswordChangeRequiredSession(request)) {
+  const forcedFirstLogin = isPasswordChangeRequiredSession(request);
+  const authenticatedStaff = isStaffAuthenticated(request);
+  if (!forcedFirstLogin && !authenticatedStaff) {
     return Response.json(
-      { error: 'Sign in with the initial password before changing it.' },
+      { error: 'Sign in before changing the Portal PIN.' },
       { status: 401, headers: { 'Cache-Control': 'no-store' } }
     );
   }
@@ -105,21 +111,46 @@ export async function PATCH(request) {
 
   if (
     typeof body?.password !== 'string' ||
-    body.password.length < 12 ||
-    body.password.length > 128 ||
+    body.password.length < MIN_PIN_LENGTH ||
+    body.password.length > MAX_PIN_LENGTH ||
     body.password !== body.confirmPassword
   ) {
     return Response.json(
-      { error: 'Enter matching passwords with at least 12 characters.' },
+      { error: `Enter matching PINs / passwords with at least ${MIN_PIN_LENGTH} characters.` },
       { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
   try {
-    const changed = await changeStaffPassword(body.password);
+    if (!forcedFirstLogin) {
+      if (typeof body?.currentPassword !== 'string' || !body.currentPassword || body.currentPassword.length > MAX_PIN_LENGTH) {
+        return Response.json(
+          { error: 'Enter your current Portal PIN / password.' },
+          { status: 400, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      const check = await verifyStaffPassword(body.currentPassword);
+      if (!check.configured) {
+        return unavailable('No staff account exists. Run npm run staff:setup to create one.');
+      }
+      if (!check.authenticated) {
+        return Response.json(
+          { error: 'Current Portal PIN / password is incorrect.' },
+          { status: 401, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      if (body.password === body.currentPassword) {
+        return Response.json(
+          { error: 'Choose a new Portal PIN / password different from the current one.' },
+          { status: 400, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+    }
+
+    const changed = await changeStaffPassword(body.password, { requireMustChange: forcedFirstLogin });
     if (!changed) {
       return Response.json(
-        { error: 'The initial password has already been changed.' },
+        { error: forcedFirstLogin ? 'The initial PIN has already been changed.' : 'Could not update Portal PIN.' },
         { status: 409, headers: { 'Cache-Control': 'no-store' } }
       );
     }

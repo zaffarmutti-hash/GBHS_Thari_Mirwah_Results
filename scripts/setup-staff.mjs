@@ -19,9 +19,10 @@ async function main() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  const reset = process.argv.includes('--reset');
   const existing = await sql.query('SELECT id FROM staff_credentials WHERE id = 1');
-  if (existing.length) {
-    throw new Error('Staff account already exists; refusing to replace its password.');
+  if (existing.length && !reset) {
+    throw new Error('Staff account already exists; pass --reset (npm run staff:setup -- --reset) to issue a new temporary PIN.');
   }
 
   const password = randomBytes(32).toString('base64url');
@@ -31,28 +32,40 @@ async function main() {
   );
   fs.writeFileSync(passwordFile, `${password}\n`, { flag: 'wx', mode: 0o600 });
 
-  let inserted;
+  let saved;
   try {
     const { salt, passwordHash } = await hashStaffPassword(password);
-    inserted = await sql.query(
-      `INSERT INTO staff_credentials (id, password_salt, password_hash, must_change)
-       VALUES (1, $1, $2, TRUE)
-       ON CONFLICT (id) DO NOTHING
-       RETURNING id`,
-      [salt, passwordHash]
-    );
+    saved = reset
+      ? await sql.query(
+          `INSERT INTO staff_credentials (id, password_salt, password_hash, must_change, updated_at)
+           VALUES (1, $1, $2, TRUE, NOW())
+           ON CONFLICT (id) DO UPDATE
+             SET password_salt = EXCLUDED.password_salt,
+                 password_hash = EXCLUDED.password_hash,
+                 must_change = TRUE,
+                 updated_at = NOW()
+           RETURNING id`,
+          [salt, passwordHash]
+        )
+      : await sql.query(
+          `INSERT INTO staff_credentials (id, password_salt, password_hash, must_change)
+           VALUES (1, $1, $2, TRUE)
+           ON CONFLICT (id) DO NOTHING
+           RETURNING id`,
+          [salt, passwordHash]
+        );
   } catch (err) {
     fs.rmSync(passwordFile, { force: true });
     throw err;
   }
 
-  if (!inserted.length) {
+  if (!saved.length) {
     fs.rmSync(passwordFile, { force: true });
     throw new Error('Staff account was created by another setup process; no password was changed.');
   }
 
-  console.log(`Initial staff password saved to: ${passwordFile}`);
-  console.log('Open the file, sign in once, and change the password before accessing records.');
+  console.log(`Initial staff PIN / password saved to: ${passwordFile}`);
+  console.log('Open the file, sign in once, and set your new Portal PIN (6+ characters) before accessing records.');
 }
 
 main().catch((err) => {

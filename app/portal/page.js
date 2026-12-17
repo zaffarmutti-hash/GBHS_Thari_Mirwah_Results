@@ -86,6 +86,11 @@ export default function Page() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authError, setAuthError] = useState('');
+  const [curPin, setCurPin] = useState('');
+  const [nextPin, setNextPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinNotice, setPinNotice] = useState({ type: '', text: '' });
   const [inquiries, setInquiries] = useState([]);
   const [register, setRegister] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -601,8 +606,12 @@ export default function Page() {
   const changePassword = async (e) => {
     e.preventDefault();
     setAuthError('');
+    if (newPassword.length < 6) {
+      setAuthError('Enter at least 6 characters for your new Portal PIN.');
+      return;
+    }
     if (newPassword !== confirmPassword) {
-      setAuthError('The new passwords do not match.');
+      setAuthError('The new PINs / passwords do not match.');
       return;
     }
     setGate('checking');
@@ -614,7 +623,7 @@ export default function Page() {
       });
       const body = await response.json();
       if (!response.ok) {
-        setAuthError(body.error || 'Could not change password.');
+        setAuthError(body.error || 'Could not change Portal PIN.');
         setGate('change');
         return;
       }
@@ -622,8 +631,50 @@ export default function Page() {
       setConfirmPassword('');
       setGate('ok');
     } catch {
-      setAuthError('Could not change password. Try again.');
+      setAuthError('Could not change Portal PIN. Try again.');
       setGate('change');
+    }
+  };
+
+  const rotatePinInSettings = async (e) => {
+    e.preventDefault();
+    setPinNotice({ type: '', text: '' });
+    if (!curPin) {
+      setPinNotice({ type: 'err', text: 'Enter your current Portal PIN / password.' });
+      return;
+    }
+    if (nextPin.length < 6) {
+      setPinNotice({ type: 'err', text: 'New Portal PIN / password must be at least 6 characters.' });
+      return;
+    }
+    if (nextPin !== confirmPin) {
+      setPinNotice({ type: 'err', text: 'New PIN and confirmation do not match.' });
+      return;
+    }
+    setPinBusy(true);
+    try {
+      const response = await fetch('/api/staff-session', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: curPin,
+          password: nextPin,
+          confirmPassword: confirmPin,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        setPinNotice({ type: 'err', text: body.error || 'Could not update Portal PIN.' });
+        return;
+      }
+      setCurPin('');
+      setNextPin('');
+      setConfirmPin('');
+      setPinNotice({ type: 'ok', text: 'Portal PIN updated in Neon DB.' });
+    } catch {
+      setPinNotice({ type: 'err', text: 'Could not update Portal PIN. Try again.' });
+    } finally {
+      setPinBusy(false);
     }
   };
 
@@ -643,6 +694,10 @@ export default function Page() {
       setPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setCurPin('');
+      setNextPin('');
+      setConfirmPin('');
+      setPinNotice({ type: '', text: '' });
       setAuthError('');
     } catch {
       setGate('ok');
@@ -928,22 +983,83 @@ export default function Page() {
           )}
 
           {tab === 'settings' && (
-            <div style={{ display: 'grid', gap: 10, maxWidth: 520 }}>
-              <label>School name <input style={{ width: '100%' }} value={cfg.school} onChange={(e) => updateCfg({ school: e.target.value })} /></label>
-              <label>Examination title <input style={{ width: '100%' }} value={cfg.exam} onChange={(e) => updateCfg({ exam: e.target.value })} /></label>
-              <label>Maximum marks per subject (up to 100) <input type="number" min="1" max="100" value={cfg.max} onChange={(e) => updateCfg({ max: e.target.value })} /></label>
-              <label>Pass percentage per subject <input type="number" min="1" max="100" value={cfg.pass} onChange={(e) => updateCfg({ pass: e.target.value })} /></label>
-              <div className="row">
-                <button onClick={exportJson}>Download exam backup (JSON)</button>
-                <label className="file-btn">Restore JSON<input type="file" accept="application/json" onChange={importJson} /></label>
-                <button onClick={exportRosterCsv}>Export exam roster CSV</button>
-                <label className="file-btn">Import exam roster CSV<input type="file" accept=".csv,text/csv" onChange={importRosterCsv} /></label>
+            <div style={{ display: 'grid', gap: 18, maxWidth: 560 }}>
+              <div style={{ display: 'grid', gap: 10, background: '#fff', padding: 18, borderRadius: 14, boxShadow: '0 2px 10px rgba(20,40,90,.08)', borderTop: '4px solid #576cbc' }}>
+                <b style={{ fontSize: 15, color: '#0b2447' }}>Examination &amp; backup settings</b>
+                <label>School name <input style={{ width: '100%' }} value={cfg.school} onChange={(e) => updateCfg({ school: e.target.value })} /></label>
+                <label>Examination title <input style={{ width: '100%' }} value={cfg.exam} onChange={(e) => updateCfg({ exam: e.target.value })} /></label>
+                <label>Maximum marks per subject (up to 100) <input type="number" min="1" max="100" value={cfg.max} onChange={(e) => updateCfg({ max: e.target.value })} /></label>
+                <label>Pass percentage per subject <input type="number" min="1" max="100" value={cfg.pass} onChange={(e) => updateCfg({ pass: e.target.value })} /></label>
+                <div className="row" style={{ marginBottom: 0 }}>
+                  <button onClick={exportJson}>Download exam backup (JSON)</button>
+                  <label className="file-btn">Restore JSON<input type="file" accept="application/json" onChange={importJson} /></label>
+                  <button onClick={exportRosterCsv}>Export exam roster CSV</button>
+                  <label className="file-btn">Import exam roster CSV<input type="file" accept=".csv,text/csv" onChange={importRosterCsv} /></label>
+                </div>
+                <div className="row" style={{ marginBottom: 0 }}>
+                  <button onClick={() => pushFullStateToDb(db, cfg)}>Force full sync to Neon DB</button>
+                  <button className="del" onClick={resetClassMarks}>Clear all marks of {cls}</button>
+                </div>
+                <small>All students, marks, and settings are stored in your Neon Postgres database (with a local browser cache for instant loading).</small>
               </div>
-              <div className="row">
-                <button onClick={() => pushFullStateToDb(db, cfg)}>Force full sync to Neon DB</button>
-                <button className="del" onClick={resetClassMarks}>Clear all marks of {cls}</button>
-              </div>
-              <small>All students, marks, and settings are stored in your Neon Postgres database (with a local browser cache for instant loading).</small>
+
+              <form
+                onSubmit={rotatePinInSettings}
+                style={{ display: 'grid', gap: 10, background: '#fff', padding: 18, borderRadius: 14, boxShadow: '0 2px 10px rgba(20,40,90,.08)', borderTop: '4px solid #01411c' }}
+              >
+                <b style={{ fontSize: 15, color: '#0b2447' }}>Change Portal PIN / Password</b>
+                <small style={{ color: '#5a6580' }}>
+                  Update the staff Portal PIN (6+ characters). Stored as a salted hash in Neon Postgres across all devices.
+                </small>
+                <label>
+                  Current Portal PIN / password
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    maxLength={128}
+                    style={{ width: '100%', marginTop: 4 }}
+                    value={curPin}
+                    onChange={(e) => setCurPin(e.target.value)}
+                    required
+                  />
+                </label>
+                <label>
+                  New Portal PIN / password (at least 6 characters)
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={6}
+                    maxLength={128}
+                    style={{ width: '100%', marginTop: 4 }}
+                    value={nextPin}
+                    onChange={(e) => setNextPin(e.target.value)}
+                    required
+                  />
+                </label>
+                <label>
+                  Confirm new Portal PIN / password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={6}
+                    maxLength={128}
+                    style={{ width: '100%', marginTop: 4 }}
+                    value={confirmPin}
+                    onChange={(e) => setConfirmPin(e.target.value)}
+                    required
+                  />
+                </label>
+                {pinNotice.text && (
+                  <div className={pinNotice.type === 'ok' ? 'sync synced' : 'warn'} style={{ justifySelf: 'start' }}>
+                    {pinNotice.type === 'ok' ? `✓ ${pinNotice.text}` : `⚠ ${pinNotice.text}`}
+                  </div>
+                )}
+                <div className="row" style={{ marginBottom: 0 }}>
+                  <button className="pri" type="submit" disabled={pinBusy}>
+                    {pinBusy ? 'Updating PIN…' : 'Change Portal PIN'}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
         </div>

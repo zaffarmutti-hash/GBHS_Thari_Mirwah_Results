@@ -28,10 +28,10 @@ export default function StaffGate({
             <span>{SCHOOL.place}, {SCHOOL.district}</span>
             <span>SEMIS {SCHOOL.semis}</span>
           </div>
-          <h1>{mustChange ? 'Change your password' : 'Secured staff portal'}</h1>
+          <h1>{mustChange ? 'Change your Portal PIN' : 'Secured staff portal'}</h1>
           <p>
             {mustChange
-              ? 'Set a new password before continuing to school records.'
+              ? 'First sign-in requires changing the temporary PIN. Set a new Portal PIN or password (at least 6 characters) before continuing to school records.'
               : 'General Register, teachers’ service records, identity cards, and examination office. Authorised school staff only.'}
           </p>
           {checking ? (
@@ -39,37 +39,39 @@ export default function StaffGate({
           ) : mustChange ? (
             <>
               <label>
-                New password
+                New Portal PIN / password
                 <input
                   type="password"
                   autoComplete="new-password"
-                  minLength={12}
+                  minLength={6}
                   maxLength={128}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="At least 6 characters"
                   autoFocus
                   required
                 />
               </label>
               <label>
-                Confirm new password
+                Confirm new Portal PIN / password
                 <input
                   type="password"
                   autoComplete="new-password"
-                  minLength={12}
+                  minLength={6}
                   maxLength={128}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter new PIN / password"
                   required
                 />
               </label>
               {error && <div className="warn">⚠ {error}</div>}
-              <button className="pri" type="submit">Change password and continue</button>
+              <button className="pri" type="submit">Save new PIN and continue</button>
             </>
           ) : (
             <>
               <label>
-                Staff password
+                Portal PIN / password
                 <input
                   type="password"
                   autoComplete="current-password"
@@ -82,7 +84,7 @@ export default function StaffGate({
               </label>
               {error && <div className="warn">⚠ {error}</div>}
               <button className="pri" type="submit">Unlock office</button>
-              <p className="hint">Your session expires after 8 hours or when you lock the portal. Contact the school administrator if you cannot sign in.</p>
+              <p className="hint">Your session expires after 8 hours or when you lock the portal. You can change the Portal PIN anytime under Settings / Backup.</p>
             </>
           )}
           <p className="gate-legal">Unauthorised use of school records is prohibited. Keep passwords and student data confidential.</p>
