@@ -3,14 +3,15 @@
 import { useMemo, useState } from 'react';
 import { TEACHER_COLUMNS, blankTeacher, rowFromCsv } from '../lib/office-fields';
 import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
-import TeacherLeaveRegister, { currentLeaveMonth } from './TeacherLeaveRegister';
+import TeacherLeaveRegister, { currentLeaveMonth, useTeacherLeaveMonth } from './TeacherLeaveRegister';
+import { CASUAL_LIMIT, isLeaveMonth, leaveCountsByTeacher } from '../lib/teacher-leave';
 
 const GENDER_OPTIONS = ['Male', 'Female'];
 const STATUS_OPTIONS = ['Active', 'Transferred', 'Retired', 'On leave'];
 const DATE_KEYS = ['date_of_birth', 'joining_date'];
 
 export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, onPrint, officeBusy }) {
-  const [section, setSection] = useState('leave');
+  const [section, setSection] = useState('staff');
   const [month, setMonth] = useState(currentLeaveMonth);
   const [teacherId, setTeacherId] = useState('');
   const [working, setWorking] = useState(false);
@@ -19,6 +20,9 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
   const [q, setQ] = useState('');
   const [editDraft, setEditDraft] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  const leave = useTeacherLeaveMonth(month);
+  const counts = useMemo(() => leaveCountsByTeacher(leave.entries), [leave.entries]);
+  const balancesReady = !leave.loading && !leave.loadError;
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -35,11 +39,13 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
   };
 
   const addRow = () => {
+    setOfficeError('');
     setEditingId(null);
     setEditDraft(blankTeacher({ id: `t-${Date.now()}`, sort_order: rows.length, designation: 'HST' }));
   };
 
   const editRow = (row) => {
+    setOfficeError('');
     setEditingId(row.id);
     setEditDraft({ ...row });
   };
@@ -75,6 +81,7 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
       if (!res.ok) throw new Error((await res.json()).error || 'Could not remove this teacher.');
       setRows((list) => list.filter((r) => r.id !== id));
       if (teacherId === id) setTeacherId('');
+      closeModal();
     } catch (err) {
       setOfficeError(err.message);
     } finally {
@@ -114,59 +121,74 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
   return (
     <>
       <nav className="teacher-switch" aria-label="Teacher records">
+        <button type="button" aria-pressed={section === 'staff'} onClick={() => setSection('staff')}>Teacher roster</button>
         <button type="button" aria-pressed={section === 'leave'} onClick={() => setSection('leave')}>Leave register</button>
-        <button type="button" aria-pressed={section === 'staff'} onClick={() => setSection('staff')}>Staff register</button>
       </nav>
       {section === 'leave' ? (
-        <TeacherLeaveRegister key={month} teachers={rows} teacherId={teacherId} setTeacherId={setTeacherId} month={month} setMonth={setMonth} />
+        <TeacherLeaveRegister key={month} teachers={rows} teacherId={teacherId} setTeacherId={setTeacherId} month={month} setMonth={setMonth} leave={leave} />
       ) : <>
-      <div className="tiles">
-        <div className="tile"><span>Teachers</span><b>{rows.length}</b></div>
-        <div className="tile g"><span>Active</span><b>{active}</b></div>
-        <div className="tile"><span>Shown</span><b>{filtered.length}</b></div>
-      </div>
-      <p className="note">Staff service register — click Edit to update employee number, CNIC, designation, BPS, subject, qualification, dates, contact, and remarks.</p>
-      <div className="row">
-        <input placeholder="Search name, post, CNIC…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <button className="pri" disabled={working} onClick={addRow}>+ Add teacher</button>
-        <button onClick={() => downloadCsv('gbhs-teachers.csv', toCsv(filtered, [{ key: 'id' }, ...TEACHER_COLUMNS]))}>Export CSV</button>
+      <section className="roster-workspace" aria-label="Teacher roster">
+        <header className="leave-banner">
+          <div><h2>Teacher roster</h2><p>{rows.length} staff on record · {active} active</p></div>
+          <label>Leave month<input type="month" value={month} onChange={(e) => {
+            if (isLeaveMonth(e.target.value)) setMonth(e.target.value);
+          }} /></label>
+        </header>
+        <div className="roster-controls">
+          <label>Find a teacher<input type="search" placeholder="Search by name, Personal ID or designation" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+          <div>
+            <button className="leave-primary" disabled={working} onClick={addRow}>+ Add teacher</button>
+            <button disabled={!filtered.length || !balancesReady} onClick={() => onPrint('teacher-sheet', filtered, { month })}>Print roster</button>
+          </div>
+        </div>
+        {leave.loading && <p className="roster-message" role="status">Loading monthly leave balances…</p>}
+        {leave.loadError && <p className="leave-alert" role="alert">{leave.loadError} <button onClick={leave.retry}>Retry</button></p>}
+        {officeError && !editDraft && <p className="leave-alert" role="alert">{officeError}</p>}
+        <div className="roster-panel">
+          <div className="roster-panel-head">
+            <h3>Monthly leave balances</h3>
+            <small>{filtered.length} {filtered.length === 1 ? 'teacher' : 'teachers'} shown</small>
+          </div>
+          <p className="roster-key">Casual leave allows two dates per month. Earned and medical columns show dates availed.</p>
+          {!filtered.length ? <p className="leave-empty">{rows.length ? 'No teachers match this search.' : 'Add a teacher or import a staff CSV to start the roster.'}</p> :
+          <div className="roster-table-wrap">
+            <table className="teacher-roster">
+              <thead><tr>
+                <th scope="col">Personal ID</th><th scope="col">Teacher name</th><th scope="col">Designation</th>
+                <th scope="col">CL availed</th><th scope="col">CL remaining</th><th scope="col">Earned</th><th scope="col">Medical</th>
+                <th scope="col">Actions</th>
+              </tr></thead>
+              <tbody>{filtered.map((r) => {
+                const total = counts.get(r.id);
+                const used = total?.CL || 0;
+                const remaining = CASUAL_LIMIT - used;
+                return <tr key={r.id}>
+                  <td data-label="Personal ID" className="roster-id">{r.emp_no || '—'}</td>
+                  <td data-label="Teacher name" className="roster-name"><b>{r.name || '—'}</b><small>{r.status || 'Active'}</small></td>
+                  <td data-label="Designation">{r.designation || '—'}{r.subject && <small>{r.subject}</small>}</td>
+                  <td data-label="CL availed" className="roster-number">{balancesReady ? used : '—'}</td>
+                  <td data-label="CL remaining" className="roster-number"><span className={balancesReady ? (remaining ? 'balance-available' : 'balance-used') : ''}>{balancesReady ? remaining : '—'}</span></td>
+                  <td data-label="Earned" className="roster-number">{balancesReady ? total?.EL || 0 : '—'}</td>
+                  <td data-label="Medical" className="roster-number">{balancesReady ? total?.ML || 0 : '—'}</td>
+                  <td className="roster-actions">
+                    <button type="button" onClick={() => { setTeacherId(r.id); setSection('leave'); }}>View leave</button>
+                    <button type="button" disabled={working} onClick={() => editRow(r)}>Edit</button>
+                  </td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>}
+        </div>
+      <details className="roster-tools"><summary>More roster tools</summary><div>
+        <button disabled={!filtered.length} onClick={() => downloadCsv('gbhs-teachers.csv', toCsv(filtered, [{ key: 'id' }, ...TEACHER_COLUMNS]))}>Export CSV</button>
         <select aria-label="CSV import mode" value={importMode} onChange={(e) => setImportMode(e.target.value)}>
           <option value="append">Append new teachers</option><option value="replace">Replace roster</option>
         </select>
-        <label className="file-btn">Import CSV<input disabled={working || officeBusy} type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
-        <button onClick={() => onPrint('id-teachers', filtered)}>Print staff cards</button>
-        <button onClick={() => onPrint('teacher-sheet', filtered)}>Print staff list</button>
-      </div>
-      {officeError && <p className="leave-alert" role="alert">{officeError}</p>}
-      <div className="scroll" style={{ maxHeight: '62vh' }}>
-        <table className="grid teacher-roster">
-          <thead>
-            <tr>
-              <th>Name of teacher</th>
-              <th>Designation</th>
-              <th>Subject</th>
-              <th>Status</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.length === 0 ? (
-              <tr><td colSpan={5}>{rows.length ? 'No teachers match this search.' : 'No teacher records yet. Add a teacher or import a CSV.'}</td></tr>
-            ) : filtered.map((r) => (
-              <tr key={r.id}>
-                <td><span className="gr-readonly">{r.name || '—'}</span></td>
-                <td><span className="gr-readonly">{r.designation || '—'}</span></td>
-                <td>{r.subject || '—'}</td><td>{r.status || 'Active'}</td>
-                <td className="c gr-actions">
-                  <button type="button" onClick={() => { setTeacherId(r.id); setSection('leave'); }}>View leave</button>
-                  <button type="button" disabled={working} onClick={() => editRow(r)}>Edit</button>
-                  <button type="button" disabled={working || officeBusy} className="del" onClick={() => delRow(r.id)}>Delete</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+        <label>Import CSV <input disabled={working || officeBusy} type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
+        <button disabled={!filtered.length} onClick={() => onPrint('id-teachers', filtered)}>Print staff cards</button>
+        <button disabled={!filtered.length} onClick={() => onPrint('teacher-sheet', filtered)}>Print service register</button>
+      </div></details>
+      </section>
       {editDraft && (
         <div className="gr-modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) closeModal();
@@ -208,9 +230,11 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
                 );
               })}
             </div>
+            {officeError && <p className="leave-alert" role="alert">{officeError}</p>}
             <div className="gr-modal-actions">
+              {editingId && <button type="button" className="del" disabled={working || officeBusy} onClick={() => delRow(editingId)}>Delete teacher</button>}
               <button type="button" onClick={closeModal}>Cancel</button>
-              <button type="submit" className="pri">{editingId ? 'Save changes' : 'Add teacher'}</button>
+              <button type="submit" disabled={working} className="pri">{editingId ? 'Save changes' : 'Add teacher'}</button>
             </div>
           </form>
         </div>

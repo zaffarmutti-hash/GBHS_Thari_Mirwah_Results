@@ -9,7 +9,46 @@
 }
 .teacher-switch button { border: 0; background: transparent; color: #42594f; font-weight: 650; }
 .teacher-switch button[aria-pressed="true"] { background: #fff; color: #123e32; box-shadow: 0 1px 5px #12382a24; }
-.teacher-roster { min-width: 680px; }
+.roster-workspace { display: grid; gap: 16px; container-type: inline-size; color: #193c33; }
+.roster-controls, .roster-controls > div, .roster-panel-head, .roster-tools > div { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.roster-controls { justify-content: space-between; align-items: flex-end; }
+.roster-controls label { display: grid; gap: 6px; font-weight: 650; width: min(390px, 100%); }
+.roster-controls input { min-height: 40px; width: 100%; }
+.roster-controls button, .roster-actions button { min-height: 36px; }
+.roster-workspace button:disabled { opacity: .5; cursor: default; }
+.roster-panel { min-width: 0; background: white; border: 1px solid #d7e2dc; border-radius: 14px; overflow: hidden; }
+.roster-panel-head { justify-content: space-between; padding: 17px 18px 0; }
+.roster-panel h3 { margin: 0; font-size: 17px; }
+.roster-key, .roster-message { margin: 5px 0 0; color: #526960; font-size: 13px; }
+.roster-key { padding: 0 18px 14px; }
+.roster-table-wrap { max-height: 65vh; overflow: auto; }
+.teacher-roster { width: 100%; font-size: 13px; }
+.teacher-roster th { white-space: nowrap; background: #eef4f1; color: #425b50; }
+.teacher-roster td { padding: 10px 8px; }
+.teacher-roster td small { display: block; margin-top: 3px; color: #53685e; }
+.roster-id, .roster-number { font-variant-numeric: tabular-nums; }
+.roster-id { font-weight: 650; }
+.balance-available, .balance-used { display: inline-block; padding: 3px 9px; border-radius: 5px; font-weight: 700; }
+.balance-available { color: #23533d; background: #e3f1e8; }
+.balance-used { color: #784621; background: #faeddf; }
+.roster-actions { white-space: nowrap; }
+.roster-actions button { font-size: 12px; padding: 5px 8px; margin-right: 4px; }
+.roster-tools { padding: 12px 15px; border: 1px solid #d7e2dc; border-radius: 10px; background: #fff; }
+.roster-tools summary { cursor: pointer; font-weight: 650; }
+.roster-tools > div { margin-top: 12px; }
+.roster-tools input { max-width: 100%; }
+@container (max-width: 790px) {
+  .roster-table-wrap { max-height: none; position: relative; }
+  .teacher-roster, .teacher-roster tbody { display: block; }
+  .teacher-roster thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .teacher-roster tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 6px; padding: 15px; border-top: 1px solid #d7e2dc; }
+  .teacher-roster td { padding: 0; border: none; overflow-wrap: anywhere; }
+  .teacher-roster td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; color: #50655b; font-size: 11px; font-weight: 550; }
+  .teacher-roster .roster-name { grid-column: 1 / 4; grid-row: 1; font-size: 15px; }
+  .teacher-roster .roster-id { grid-column: 4; grid-row: 1; }
+  .teacher-roster td:nth-child(3), .roster-actions { grid-column: 1 / -1; }
+  .teacher-roster td:nth-child(3) small { display: inline; margin-left: 8px; }
+}
 .leave-workspace, .leave-dialog { --ink: #162f2a; --muted: #526961; --line: #d8e3de; color: var(--ink); }
 .leave-workspace { display: grid; gap: 16px; }
 .leave-banner {

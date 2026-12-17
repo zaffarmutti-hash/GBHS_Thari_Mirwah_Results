@@ -147,23 +147,36 @@ function LeaveEditor({ teachers, teacherId, month, entries, original, onClose, o
   );
 }
 
-export default function TeacherLeaveRegister({ teachers, teacherId, setTeacherId, month, setMonth }) {
-  const [entries, setEntries] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
+export function useTeacherLeaveMonth(month) {
+  const [data, setData] = useState({ month: '', entries: [], error: '' });
   const [reload, setReload] = useState(0);
-  const [editor, setEditor] = useState(null);
-  const [notice, setNotice] = useState('');
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setLoadError('');
     leaveRequest('/api/teacher-leaves?month=' + month, { cache: 'no-store', signal: controller.signal })
-      .then(({ entries: rows }) => { if (!controller.signal.aborted) setEntries(rows); })
-      .catch((err) => { if (!controller.signal.aborted) setLoadError(err.message); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+      .then(({ entries }) => { if (!controller.signal.aborted) setData({ month, reload, entries, error: '' }); })
+      .catch((err) => { if (!controller.signal.aborted) setData({ month, reload, entries: [], error: err.message }); });
     return () => controller.abort();
   }, [month, reload]);
+  function applyChange(entry, original) {
+    setData((state) => {
+      if (state.month !== month) return state;
+      const entries = state.entries.filter((row) => row.revision !== original?.revision);
+      if (entry) entries.push(entry);
+      return { ...state, entries: entries.sort((a, b) => b.date.localeCompare(a.date) || a.teacherId.localeCompare(b.teacherId)) };
+    });
+  }
+  return {
+    entries: data.month === month ? data.entries : [],
+    loading: data.month !== month || data.reload !== reload,
+    loadError: data.month === month && data.reload === reload ? data.error : '',
+    retry: () => setReload((n) => n + 1), applyChange,
+  };
+}
+
+export default function TeacherLeaveRegister({ teachers, teacherId, setTeacherId, month, setMonth, leave }) {
+  const { entries, loading, loadError, retry, applyChange } = leave;
+  const [editor, setEditor] = useState(null);
+  const [notice, setNotice] = useState('');
 
   const visible = teacherId ? entries.filter((row) => row.teacherId === teacherId) : entries;
   const countType = (type) => visible.filter((row) => row.type === type).length;
@@ -172,11 +185,7 @@ export default function TeacherLeaveRegister({ teachers, teacherId, setTeacherId
   const ready = !loading && !loadError;
   const teachersById = new Map(teachers.map((t) => [t.id, t]));
   const saved = (entry, original) => {
-    setEntries((list) => {
-      const updated = list.filter((row) => row.revision !== original?.revision);
-      if (entry) updated.push(entry);
-      return updated.sort((a, b) => b.date.localeCompare(a.date) || a.teacherId.localeCompare(b.teacherId));
-    });
+    applyChange(entry, original);
     setNotice(entry ? `${LEAVE_TYPES[entry.type]} saved for ${teachersById.get(entry.teacherId)?.name || 'teacher'} · ${dayLabel(entry.date)}.` : 'Leave entry removed.');
     setEditor(null);
   };
@@ -210,8 +219,8 @@ export default function TeacherLeaveRegister({ teachers, teacherId, setTeacherId
       <section className="leave-ledger" aria-labelledby="leave-history">
         <div className="leave-ledger-head"><h3 id="leave-history">Monthly entries</h3>{ready && <small>{visible.length} {visible.length === 1 ? 'entry' : 'entries'}</small>}</div>
         {loading ? <p className="leave-empty" role="status">Loading leave entries…</p> :
-          loadError ? <div className="leave-empty" role="alert">{loadError} <button onClick={() => setReload((n) => n + 1)}>Retry</button></div> :
-          !visible.length ? <div className="leave-empty"><strong>No leave recorded</strong><p>{teachers.length ? 'Record a leave date to start this monthly register.' : 'Add a teacher in the staff register to record leave.'}</p></div> :
+          loadError ? <div className="leave-empty" role="alert">{loadError} <button onClick={retry}>Retry</button></div> :
+          !visible.length ? <div className="leave-empty"><strong>No leave recorded</strong><p>{teachers.length ? 'Record a leave date to start this monthly register.' : 'Add a teacher in the teacher roster to record leave.'}</p></div> :
           <div className="leave-table-wrap"><table><thead><tr><th>Date</th><th>Teacher</th><th>Leave type</th><th>Periods affected</th><th><span className="leave-sr">Actions</span></th></tr></thead>
             <tbody>{visible.map((row) => (
               <tr key={row.revision}><td className="leave-date">{dayLabel(row.date)}</td>
@@ -226,7 +235,7 @@ export default function TeacherLeaveRegister({ teachers, teacherId, setTeacherId
           </table></div>}
       </section>
       {editor && <LeaveEditor teachers={teachers} teacherId={teacherId} month={month} entries={entries}
-        original={editor.original} onClose={() => setEditor(null)} onSave={saved} onConflict={() => setReload((n) => n + 1)} />}
+        original={editor.original} onClose={() => setEditor(null)} onSave={saved} onConflict={retry} />}
     </section>
   );
 }

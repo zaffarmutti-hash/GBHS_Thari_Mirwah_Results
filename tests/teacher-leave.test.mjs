@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLeave, isLeaveDate, monthlyLeaveConflict } from '../lib/teacher-leave.js';
+import { checkLeave, isLeaveDate, leaveCountsByTeacher, monthlyLeaveConflict } from '../lib/teacher-leave.js';
 
 const leave = (date, type = 'CL', teacherId = 't1') => ({ date, type, teacherId, periods: [], note: '' });
+
+test('roster balances count leave dates by type and teacher, independently of missed periods', () => {
+  const dates = [
+    { ...leave('2027-12-01'), periods: [{ number: 1 }, { number: 2 }] },
+    leave('2027-12-02', 'EL'), leave('2027-12-03', 'ML'), leave('2027-12-01', 'ML', 't2'),
+  ];
+  assert.deepEqual([...leaveCountsByTeacher(dates)], [
+    ['t1', { CL: 1, EL: 1, ML: 1 }], ['t2', { CL: 0, EL: 0, ML: 1 }],
+  ]);
+});
 
 test('only casual dates for the same teacher and calendar month use the allowance', () => {
   const entries = [leave('2027-12-01'), leave('2027-12-31')];

@@ -579,6 +579,7 @@ export default function Page() {
           subject: meta.subject,
           classLabel: meta.classLabel,
           teacherName: meta.teacherName,
+          month: meta.month,
           classes: meta.classes,
         },
         fallbackName: `gbhs-${kind}.pdf`,

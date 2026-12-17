@@ -191,7 +191,7 @@ export default function SingleSubjectEntry({
         {onPrintAwardList && (
           <button
             type="button"
-            disabled={pdfBusy}
+            disabled={pdfBusy || !visibleRows.length}
             onClick={() =>
               onPrintAwardList(visibleRows, {
                 subject,
