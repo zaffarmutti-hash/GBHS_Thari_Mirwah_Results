@@ -12,6 +12,8 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
   const [sec, setSec] = useState('all');
   const [status, setStatus] = useState('all');
   const [page, setPage] = useState(0);
+  const [editDraft, setEditDraft] = useState(null);
+  const [editingId, setEditingId] = useState(null);
 
   const classes = useMemo(() => {
     const set = new Set(rows.map((r) => r.student_class).filter(Boolean));
@@ -54,18 +56,6 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
   const slice = filtered.slice(safePage * PAGE, safePage * PAGE + PAGE);
   const active = rows.filter((r) => (r.status || 'Active') === 'Active').length;
 
-  const patch = (id, key, value) => {
-    const cleanValue =
-      key === 'student_name' || key === 'father_name' ? blockName(value) : value;
-    setRows((list) => {
-      const next = list.map((r) => (r.id === id ? { ...r, [key]: cleanValue } : r));
-      const row = next.find((r) => r.id === id);
-      if (row) queue.current.upsertRegister.set(id, row);
-      return next;
-    });
-    scheduleFlush(400);
-  };
-
   const addRow = () => {
     const maxSr = rows.reduce((m, r) => Math.max(m, Number(r.sr_no) || 0), 0);
     const row = blankGr({
@@ -75,12 +65,44 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
       student_class: klass === 'all' ? '' : klass,
       class_section: sec === 'all' ? 'A' : sec,
     });
-    setRows((list) => [...list, row]);
-    queue.current.upsertRegister.set(row.id, row);
+    setEditingId(null);
+    setEditDraft(row);
+  };
+
+  const editRow = (row) => {
+    setEditingId(row.id);
+    setEditDraft(normalizeGrRow({ ...row }));
+  };
+
+  const updateDraft = (key, value) => {
+    setEditDraft((draft) => {
+      if (!draft) return draft;
+      if (key === 'student_name' || key === 'father_name') {
+        value = blockName(value);
+      }
+      if (key === 'sr_no') value = value.replace(/\D/g, '');
+      return { ...draft, [key]: value };
+    });
+  };
+
+  const saveDraft = (event) => {
+    event.preventDefault();
+    if (!editDraft) return;
+    const saved = normalizeGrRow({
+      ...editDraft,
+      sr_no: Number(editDraft.sr_no) || 0,
+      docstatus: Number(editDraft.docstatus) || 1,
+    });
+    setRows((list) => {
+      if (editingId) {
+        return list.map((row) => (row.id === editingId ? saved : row));
+      }
+      return [...list, saved];
+    });
+    queue.current.upsertRegister.set(saved.id, saved);
     scheduleFlush(50);
-    setPage(Math.floor(rows.length / PAGE));
-    setQ('');
-    setStatus('all');
+    setEditDraft(null);
+    setEditingId(null);
   };
 
   const delRow = (id) => {
@@ -189,29 +211,13 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
               <tr key={r.id}>
                 {GR_COLUMNS.map((c) => (
                   <td key={c.key}>
-                    {c.key === 'gender' || c.key === 'status' || c.key === 'religion' ? (
-                      <select value={r[c.key] || ''} onChange={(e) => patch(r.id, c.key, e.target.value)}>
-                        {(() => {
-                          const base =
-                            c.key === 'gender'
-                              ? ['Male', 'Female']
-                              : c.key === 'religion'
-                                ? ['Islam', 'Hinduism', 'Christian', 'Other']
-                                : ['Active', 'Left', 'Transferred', 'Struck off'];
-                          const cur = r[c.key];
-                          const opts = cur && !base.includes(cur) ? [cur, ...base] : base;
-                          return opts.map((o) => <option key={o} value={o}>{o}</option>);
-                        })()}
-                      </select>
-                    ) : (
-                      <input
-                        value={r[c.key] ?? ''}
-                        onChange={(e) => patch(r.id, c.key, c.key === 'sr_no' ? e.target.value.replace(/\D/g, '') : e.target.value)}
-                      />
-                    )}
+                    <span className="gr-readonly">{r[c.key] || '—'}</span>
                   </td>
                 ))}
-                <td className="c"><button className="del" onClick={() => delRow(r.id)}>Delete</button></td>
+                <td className="c gr-actions">
+                  <button type="button" onClick={() => editRow(r)}>Edit</button>
+                  <button type="button" className="del" onClick={() => delRow(r.id)}>Delete</button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -222,6 +228,70 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
         <span>Page {safePage + 1} / {pages}</span>
         <button disabled={safePage >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</button>
       </div>
+      {editDraft && (
+        <div className="gr-modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            setEditDraft(null);
+            setEditingId(null);
+          }
+        }}>
+          <form className="gr-edit-modal" onSubmit={saveDraft}>
+            <div className="gr-modal-head">
+              <div>
+                <b>{editingId ? 'Edit General Register record' : 'Admit student'}</b>
+                <small>{editingId ? `GR ${editDraft.gr_no || '—'}` : 'Add a new General Register record'}</small>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => {
+                setEditDraft(null);
+                setEditingId(null);
+              }}>×</button>
+            </div>
+            <div className="gr-edit-grid">
+              {GR_COLUMNS.map((column) => {
+                if (column.key === 'gender' || column.key === 'status' || column.key === 'religion') {
+                  const options =
+                    column.key === 'gender'
+                      ? ['Male', 'Female']
+                      : column.key === 'religion'
+                        ? ['Islam', 'Hinduism', 'Christian', 'Other']
+                        : ['Active', 'Left', 'Transferred', 'Struck off'];
+                  const current = editDraft[column.key] || '';
+                  const choices = current && !options.includes(current) ? [current, ...options] : options;
+                  return (
+                    <label key={column.key}>
+                      {column.label}
+                      <select value={current} onChange={(event) => updateDraft(column.key, event.target.value)}>
+                        {choices.map((option) => <option key={option} value={option}>{option}</option>)}
+                      </select>
+                    </label>
+                  );
+                }
+                return (
+                  <label key={column.key}>
+                    {column.label}
+                    <input
+                      type={column.key === 'dob' || column.key === 'admission_date' || column.key === 'leaving_date' ? 'date' : 'text'}
+                      inputMode={column.key === 'sr_no' ? 'numeric' : undefined}
+                      value={editDraft[column.key] ?? ''}
+                      onChange={(event) => updateDraft(column.key, event.target.value)}
+                      onFocus={column.key === 'student_name' || column.key === 'father_name'
+                        ? (event) => event.target.select()
+                        : undefined}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+            <div className="gr-modal-actions">
+              <button type="button" onClick={() => {
+                setEditDraft(null);
+                setEditingId(null);
+              }}>Cancel</button>
+              <button type="submit" className="pri">{editingId ? 'Save changes' : 'Admit student'}</button>
+            </div>
+          </form>
+        </div>
+      )}
     </>
   );
 }

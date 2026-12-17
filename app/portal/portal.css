@@ -115,6 +115,18 @@ kbd{background:#e9edf6;border:1px solid #cdd5e6;border-radius:4px;padding:0 5px;
 .gr-table{min-width:1600px}
 .gr-table th,.gr-table td{font-size:12px;padding:4px 6px}
 .gr-table td input,.gr-table td select{min-width:88px}
+.gr-readonly{display:block;min-width:88px;white-space:nowrap;padding:5px 4px}
+.gr-actions{white-space:nowrap}.gr-actions button{margin:0 2px}
+.gr-modal-backdrop{position:fixed;inset:0;z-index:1000;background:rgba(7,20,39,.72);display:grid;place-items:center;padding:18px}
+.gr-edit-modal{width:min(980px,96vw);max-height:90vh;overflow:auto;background:#fff;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.35);padding:18px}
+.gr-modal-head{display:flex;justify-content:space-between;align-items:start;border-bottom:1px solid #e6eadf;padding-bottom:12px;margin-bottom:14px}
+.gr-modal-head b{display:block;font-size:18px;color:#0b2447}.gr-modal-head small{display:block;color:#5a6580;margin-top:3px}
+.gr-modal-head button{border:0;background:#eef2f8;border-radius:50%;width:32px;height:32px;font-size:22px;line-height:1;cursor:pointer}
+.gr-edit-grid{display:grid;grid-template-columns:repeat(3,minmax(180px,1fr));gap:10px}
+.gr-edit-grid label{display:grid;gap:5px;font-size:12px;font-weight:700;color:#4a5570}
+.gr-edit-grid input,.gr-edit-grid select{width:100%;border:1px solid #ccd5e5;border-radius:8px;padding:8px;background:#fff;font:inherit;color:#111}
+.gr-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid #e6eadf}
+@media (max-width:760px){.gr-edit-grid{grid-template-columns:1fr}.gr-edit-modal{max-height:94vh}}
 .card-preview{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-top:12px}
 .id-preview{border:1px solid #1f6b45;border-radius:10px;overflow:hidden;background:#fff;box-shadow:0 2px 10px rgba(20,40,90,.08)}
 .id-preview-top{background:#01411c;color:#fff;padding:6px 10px;font-size:12px;font-weight:700}
