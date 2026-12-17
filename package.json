@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "db:setup": "node --env-file=.env.local scripts/setup-db.mjs",
-    "staff:setup": "node --env-file=.env.local scripts/setup-staff.mjs"
+    "staff:setup": "node --env-file=.env.local scripts/setup-staff.mjs",
+    "teachers:import": "node --env-file=.env.local scripts/import-teachers.mjs"
   },
   "dependencies": {
     "@neon/config": "^1.14.20",
