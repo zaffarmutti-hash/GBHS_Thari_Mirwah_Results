@@ -18,6 +18,7 @@ import {
 import { pdfFileResponse } from '../../../lib/pdf-engine';
 import { isStaffAuthenticated, unauthorizedStaffResponse } from '../../../lib/staff-auth';
 import { getActiveSubjectSession } from '../../../lib/subject-auth';
+import { getActiveTeacherSession } from '../../../lib/teacher-auth';
 import { ALL_SUBJECTS, CLASSES } from '../../../lib/subjects';
 
 export const dynamic = 'force-dynamic';
@@ -55,8 +56,19 @@ function errorResponse(label, err) {
   );
 }
 
+const TEACHER_VIEW_KINDS = new Set([
+  'attendance-sheet',
+  'exam-slips',
+  'sheet',
+  'cards',
+  'subject-sheet',
+  'gr-sheet',
+]);
+
 async function actor(request) {
   if (isStaffAuthenticated(request)) return { role: 'staff' };
+  const viewTeacher = await getActiveTeacherSession(request);
+  if (viewTeacher) return { role: 'teacher', teacher: viewTeacher };
   const teacher = await getActiveSubjectSession(request);
   if (teacher) return { role: 'subject', teacher };
   return null;
@@ -80,6 +92,12 @@ export async function POST(request) {
   if (who.role === 'subject' && kind !== 'subject-sheet' && kind !== 'attendance-sheet') {
     return Response.json(
       { error: 'Subject teachers may download only their subject award list or subject attendance register.' },
+      { status: 403 }
+    );
+  }
+  if (who.role === 'teacher' && !TEACHER_VIEW_KINDS.has(kind)) {
+    return Response.json(
+      { error: 'View-only Teacher PINs may download attendance registers, exam slips, class result sheets, result cards, subject award lists, and General Register extracts.' },
       { status: 403 }
     );
   }

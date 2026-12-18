@@ -10,7 +10,7 @@ const GENDER_OPTIONS = ['Male', 'Female'];
 const STATUS_OPTIONS = ['Active', 'Transferred', 'Retired', 'On leave'];
 const DATE_KEYS = ['date_of_birth', 'joining_date'];
 
-export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, onPrint, officeBusy }) {
+export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, onPrint, officeBusy, onOpenTeacherPins }) {
   const [section, setSection] = useState('staff');
   const [month, setMonth] = useState(currentLeaveMonth);
   const [teacherId, setTeacherId] = useState('');
@@ -138,6 +138,9 @@ export default function TeacherRecords({ rows, setRows, queue, scheduleFlush, on
           <label>Find a teacher<input type="search" placeholder="Search by name, Personal ID or designation" value={q} onChange={(e) => setQ(e.target.value)} /></label>
           <div>
             <button className="leave-primary" disabled={working} onClick={addRow}>+ Add teacher</button>
+            {onOpenTeacherPins && (
+              <button type="button" onClick={onOpenTeacherPins}>🪪 Teacher PINs</button>
+            )}
             <button disabled={!filtered.length || !balancesReady} onClick={() => onPrint('teacher-sheet', filtered, { month })}>Print roster</button>
           </div>
         </div>

@@ -2,10 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import jsQR from 'jsqr';
+import { fetchWithGeofenceRetry } from '../lib/client-geo';
 import { downloadPdf } from '../lib/download-pdf';
 import { ALL_SUBJECTS, CLASSES, classesForSubject, subjectsFor } from '../lib/subjects';
 
 const JUNIOR_CLASSES = ['VI-A', 'VI-B', 'VII-A', 'VII-B', 'VIII-A', 'VIII-B'];
+
+function todayLocalIso() {
+  try {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' });
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
 
 function playTone(ok = true) {
   try {
@@ -31,7 +40,11 @@ export default function QrAttendanceScanner({
   lockedSubject = '',
   allowedClasses = null,
   selectedClass = 'VI-A',
+  onSelectClass,
+  autoStartCamera = false,
+  onAutoStartHandled,
   initialScanToken = '',
+  initialScanSubject = '',
   onConsumedScanToken,
 }) {
   const effectiveAllowedClasses = useMemo(
@@ -43,6 +56,12 @@ export default function QrAttendanceScanner({
   const [cls, setCls] = useState(
     effectiveAllowedClasses.includes(selectedClass) ? selectedClass : effectiveAllowedClasses[0]
   );
+  // By default for Office Staff, ask which subject from the student's timetable when scanning!
+  const [askSubjectOnScan, setAskSubjectOnScan] = useState(!lockedSubject);
+  const [timetable, setTimetable] = useState({});
+  const [subjectPrompt, setSubjectPrompt] = useState(null); // { token, student, schedule, suggestedSubject }
+  const [lockAfterPrompt, setLockAfterPrompt] = useState(false);
+  const [promptBusy, setPromptBusy] = useState(false);
 
   useEffect(() => {
     if (!lockedSubject && CLASSES.includes(selectedClass)) {
@@ -50,23 +69,57 @@ export default function QrAttendanceScanner({
     }
   }, [selectedClass, lockedSubject]);
 
-  const defaultSub = useMemo(() => {
-    if (lockedSubject) return lockedSubject;
-    const subs = subjectsFor(cls);
-    return subs[0] || 'English';
-  }, [lockedSubject, cls]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/exam-timetable', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancelled && d?.timetable) setTimetable(d.timetable);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const [subject, setSubject] = useState(defaultSub);
+  const classLevel = String(cls || 'VI-A').split('-')[0].toUpperCase();
+  const todayIso = useMemo(() => todayLocalIso(), []);
+
+  // Subjects ordered according to saved timetable for the active class level
+  const orderedSubjectsForClass = useMemo(() => {
+    const rawSubs = subjectsFor(cls);
+    const ttRows = Array.isArray(timetable?.[classLevel]) ? timetable[classLevel] : [];
+    if (!ttRows.length) return rawSubs;
+    const orderMap = new Map(ttRows.map((r, i) => [r.subject, Number(r.sortOrder) || i + 1]));
+    return [...rawSubs].sort((a, b) => (orderMap.get(a) ?? 99) - (orderMap.get(b) ?? 99));
+  }, [cls, classLevel, timetable]);
+
+  const todayTimetablePaper = useMemo(() => {
+    const ttRows = Array.isArray(timetable?.[classLevel]) ? timetable[classLevel] : [];
+    return ttRows.find((r) => r.examDate && r.examDate === todayIso) || null;
+  }, [timetable, classLevel, todayIso]);
+
+  const [subject, setSubject] = useState(() => lockedSubject || initialScanSubject || subjectsFor(cls)[0] || 'English');
+
+  // Auto-select today's scheduled paper in the table view when timetable loads
   useEffect(() => {
     if (lockedSubject) {
       setSubject(lockedSubject);
-    } else {
-      const subs = scopeMode === 'junior' ? subjectsFor('VI-A') : subjectsFor(cls);
-      if (subject && !subs.includes(subject)) {
-        setSubject(subs[0] || 'English');
-      }
+      return;
     }
-  }, [lockedSubject, cls, scopeMode, subject]);
+    if (initialScanSubject && ALL_SUBJECTS.includes(initialScanSubject)) {
+      setSubject(initialScanSubject);
+      return;
+    }
+    if (todayTimetablePaper?.subject) {
+      setSubject(todayTimetablePaper.subject);
+      return;
+    }
+    const subs = scopeMode === 'junior' ? subjectsFor('VI-A') : orderedSubjectsForClass;
+    if (subject && !subs.includes(subject)) {
+      setSubject(subs[0] || 'English');
+    }
+  }, [lockedSubject, initialScanSubject, todayTimetablePaper, scopeMode, orderedSubjectsForClass, subject]);
 
   const activeClasses = useMemo(() => {
     if (lockedSubject) {
@@ -87,8 +140,8 @@ export default function QrAttendanceScanner({
     if (lockedSubject) return [lockedSubject];
     if (scopeMode === 'junior') return subjectsFor('VI-A');
     if (scopeMode === 'subject-all') return ALL_SUBJECTS;
-    return subjectsFor(cls);
-  }, [lockedSubject, scopeMode, cls]);
+    return orderedSubjectsForClass;
+  }, [lockedSubject, scopeMode, orderedSubjectsForClass]);
 
   const [students, setStudents] = useState([]);
   const [attendance, setAttendance] = useState({});
@@ -109,6 +162,10 @@ export default function QrAttendanceScanner({
   const cooldownRef = useRef(new Map());
   const subjectRef = useRef(subject);
   subjectRef.current = subject;
+  const askModeRef = useRef(askSubjectOnScan);
+  askModeRef.current = askSubjectOnScan;
+  const promptOpenRef = useRef(false);
+  promptOpenRef.current = Boolean(subjectPrompt);
 
   const loadAttendance = useCallback(async () => {
     setLoading(true);
@@ -133,78 +190,151 @@ export default function QrAttendanceScanner({
     loadAttendance();
   }, [loadAttendance]);
 
+  const recordMarkedAttendance = useCallback((rec, alreadyMarked) => {
+    playTone(true);
+    setAttendance((prev) => ({
+      ...prev,
+      [rec.studentId]: {
+        ...(prev[rec.studentId] || {}),
+        [rec.subject]: {
+          status: 'P',
+          scannedAt: rec.scannedAt,
+          scannedBy: rec.scannedBy,
+          method: 'qr',
+        },
+      },
+    }));
+    setRecentScans((prev) =>
+      [rec, ...prev.filter((x) => !(x.studentId === rec.studentId && x.subject === rec.subject))].slice(0, 8)
+    );
+    setScanBanner({
+      type: 'ok',
+      text: alreadyMarked
+        ? `✓ Already PRESENT: Seat ${rec.seat || '—'} · ${rec.name} (${rec.cls}) — ${rec.subject}`
+        : `✓ Marked PRESENT: Seat ${rec.seat || '—'} · ${rec.name} (${rec.cls}) — ${rec.subject}`,
+    });
+  }, []);
+
   const submitQrToken = useCallback(
-    async (rawText) => {
+    async (rawText, explicitSubject = '') => {
       const cleaned = String(rawText || '').trim();
       if (!cleaned) return;
 
+      // While the subject picker modal is open for a student, pause background camera triggers
+      if (!explicitSubject && promptOpenRef.current) return;
+
       const now = Date.now();
-      const prevTime = cooldownRef.current.get(cleaned) || 0;
-      if (now - prevTime < 3500) return;
-      cooldownRef.current.set(cleaned, now);
+      if (!explicitSubject) {
+        const prevTime = cooldownRef.current.get(cleaned) || 0;
+        if (now - prevTime < 3500) return;
+        cooldownRef.current.set(cleaned, now);
+      }
+
+      const shouldInspectFirst = !lockedSubject && !explicitSubject && askModeRef.current;
 
       try {
-        const res = await fetch('/api/exam-attendance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            token: cleaned,
-            expectedSubject: lockedSubject || subjectRef.current || '',
-          }),
-        });
-        const body = await res.json();
+        let res;
+        let body;
+        if (shouldInspectFirst) {
+          res = await fetch('/api/exam-attendance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: cleaned, inspect: true }),
+          });
+          body = await res.json();
+        } else {
+          ({ res, body } = await fetchWithGeofenceRetry('/api/exam-attendance', {
+            method: 'POST',
+            payload: {
+              token: cleaned,
+              subject: lockedSubject || explicitSubject || subjectRef.current || '',
+            },
+          }));
+        }
         if (!res.ok) {
           playTone(false);
-          if (body?.code === 'WRONG_SUBJECT') {
-            // Allow faster retry if camera caught adjacent subject QR
-            cooldownRef.current.set(cleaned, now - 2200);
-            setScanBanner({
-              type: 'warn',
-              text: body.error,
-            });
-          } else {
-            setScanBanner({
-              type: 'err',
-              text: body?.error || 'Invalid QR code.',
-            });
-          }
+          setScanBanner({
+            type: body?.code === 'WRONG_SUBJECT' ? 'warn' : 'err',
+            text: body?.error || 'Invalid QR code.',
+          });
           return;
         }
 
-        playTone(true);
-        const rec = body.record;
-        setAttendance((prev) => ({
-          ...prev,
-          [rec.studentId]: {
-            ...(prev[rec.studentId] || {}),
-            [rec.subject]: {
-              status: 'P',
-              scannedAt: rec.scannedAt,
-              scannedBy: rec.scannedBy,
-              method: 'qr',
-            },
-          },
-        }));
-        setRecentScans((prev) => [rec, ...prev.filter((x) => !(x.studentId === rec.studentId && x.subject === rec.subject))].slice(0, 8));
-        setScanBanner({
-          type: 'ok',
-          text: body.alreadyMarked
-            ? `✓ Already PRESENT: Seat ${rec.seat || '—'} · ${rec.name} (${rec.cls}) — ${rec.subject}`
-            : `✓ Marked PRESENT: Seat ${rec.seat || '—'} · ${rec.name} (${rec.cls}) — ${rec.subject}`,
-        });
-      } catch {
+        if (body.needsSubject) {
+          playTone(true);
+          setSubjectPrompt({
+            token: body.token || cleaned,
+            student: body.student,
+            schedule: body.schedule || [],
+            suggestedSubject: body.suggestedSubject || '',
+          });
+          return;
+        }
+
+        if (body.record) {
+          if (!lockedSubject && body.record.subject && body.record.subject !== subjectRef.current) {
+            setSubject(body.record.subject);
+          }
+          if (!lockedSubject && scopeMode === 'single-class' && body.record.cls && body.record.cls !== cls) {
+            setCls(body.record.cls);
+            if (onSelectClass) onSelectClass(body.record.cls);
+          }
+          recordMarkedAttendance(body.record, body.alreadyMarked);
+        }
+      } catch (err) {
         playTone(false);
-        setScanBanner({ type: 'err', text: 'Network error while verifying QR scan.' });
+        setScanBanner({
+          type: 'err',
+          text: err?.message || 'Network error while verifying QR scan.',
+        });
       }
     },
-    [lockedSubject]
+    [lockedSubject, recordMarkedAttendance, scopeMode, cls, onSelectClass]
   );
+
+  const confirmPromptSubject = async (chosenSub) => {
+    if (!subjectPrompt || !chosenSub) return;
+    setPromptBusy(true);
+    try {
+      const { res, body } = await fetchWithGeofenceRetry('/api/exam-attendance', {
+        method: 'POST',
+        payload: {
+          token: subjectPrompt.token,
+          subject: chosenSub,
+        },
+      });
+      if (!res.ok) {
+        playTone(false);
+        setScanBanner({ type: 'err', text: body?.error || 'Could not mark attendance.' });
+        return;
+      }
+      if (!lockedSubject) {
+        setSubject(chosenSub);
+        if (scopeMode === 'single-class' && body.record?.cls && body.record.cls !== cls) {
+          setCls(body.record.cls);
+          if (onSelectClass) onSelectClass(body.record.cls);
+        }
+        if (lockAfterPrompt) {
+          setAskSubjectOnScan(false);
+        }
+      }
+      setSubjectPrompt(null);
+      if (body.record) {
+        recordMarkedAttendance(body.record, body.alreadyMarked);
+      }
+    } catch (err) {
+      playTone(false);
+      setScanBanner({ type: 'err', text: err?.message || 'Network error while marking attendance.' });
+    } finally {
+      setPromptBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!initialScanToken) return;
-    submitQrToken(initialScanToken);
+    submitQrToken(initialScanToken, initialScanSubject || '');
     if (onConsumedScanToken) onConsumedScanToken();
-  }, [initialScanToken, submitQrToken, onConsumedScanToken]);
+  }, [initialScanToken, initialScanSubject, submitQrToken, onConsumedScanToken]);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current) {
@@ -259,7 +389,7 @@ export default function QrAttendanceScanner({
       const tick = async () => {
         if (!streamRef.current || !videoRef.current) return;
         const video = videoRef.current;
-        if (video.readyState >= 2 && video.videoWidth > 0) {
+        if (!promptOpenRef.current && video.readyState >= 2 && video.videoWidth > 0) {
           let foundValue = '';
           if (detector) {
             try {
@@ -301,6 +431,15 @@ export default function QrAttendanceScanner({
     }
   };
 
+  useEffect(() => {
+    if (!autoStartCamera) return;
+    if (!cameraOn) {
+      startCamera();
+    }
+    if (onAutoStartHandled) onAutoStartHandled();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStartCamera]);
+
   const scanPhotoFile = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -321,7 +460,7 @@ export default function QrAttendanceScanner({
         } else {
           setScanBanner({
             type: 'err',
-            text: 'Could not detect a clear QR code in that photo. Move closer to the single subject QR box and try again.',
+            text: 'Could not detect a clear QR code in that photo. Move closer to the slip QR code and try again.',
           });
         }
       } finally {
@@ -348,16 +487,15 @@ export default function QrAttendanceScanner({
     });
 
     try {
-      const res = await fetch('/api/exam-attendance', {
+      const { res, body } = await fetchWithGeofenceRetry('/api/exam-attendance', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        payload: {
           entries: [{ studentId: stu.id, subject: activeSub, status: nextStatus }],
-        }),
+        },
       });
-      if (!res.ok) throw new Error('Save failed');
-    } catch {
-      setScanBanner({ type: 'err', text: 'Could not save manual attendance update.' });
+      if (!res.ok) throw new Error(body?.error || 'Save failed');
+    } catch (err) {
+      setScanBanner({ type: 'err', text: err?.message || 'Could not save manual attendance update.' });
       loadAttendance();
     }
   };
@@ -390,18 +528,17 @@ export default function QrAttendanceScanner({
     });
 
     try {
-      const res = await fetch('/api/exam-attendance', {
+      const { res, body } = await fetchWithGeofenceRetry('/api/exam-attendance', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entries }),
+        payload: { entries },
       });
-      if (!res.ok) throw new Error('Failed');
+      if (!res.ok) throw new Error(body?.error || 'Failed');
       setScanBanner({
         type: 'ok',
         text: `Marked ${unmarked.length} un-scanned candidates ABSENT for ${activeSub}.`,
       });
-    } catch {
-      setScanBanner({ type: 'err', text: 'Could not save bulk absent status.' });
+    } catch (err) {
+      setScanBanner({ type: 'err', text: err?.message || 'Could not save bulk absent status.' });
       loadAttendance();
     }
   };
@@ -457,8 +594,11 @@ export default function QrAttendanceScanner({
     <div style={{ display: 'grid', gap: 14 }}>
       <div className="tiles">
         <div className="tile w">
-          <span>Paper (QR Lock)</span>
-          <b className="sm" style={{ fontSize: 17 }}>{activeSub || 'Any subject'}</b>
+          <span>Viewing Paper</span>
+          <b className="sm" style={{ fontSize: 17 }}>
+            {activeSub || 'Select subject'}
+            {!lockedSubject && askSubjectOnScan ? ' (Ask on Scan)' : ''}
+          </b>
         </div>
         <div className="tile">
           <span>Candidates</span>
@@ -482,6 +622,128 @@ export default function QrAttendanceScanner({
         </div>
       </div>
 
+      {/* Timetable Subject Prompt Modal/Card when a Student's Single QR is scanned */}
+      {subjectPrompt && (
+        <div
+          style={{
+            background: '#f4fbf6',
+            border: '2px solid #01411c',
+            borderRadius: 14,
+            padding: 16,
+            boxShadow: '0 8px 28px rgba(1,65,28,.18)',
+            display: 'grid',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 800, color: '#01411c', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                🎫 Exam Slip Verified — Select Subject Paper from Timetable
+              </div>
+              <div style={{ fontSize: 18, fontWeight: 800, color: '#0b2447', marginTop: 2 }}>
+                {subjectPrompt.student.name}{' '}
+                <span style={{ fontSize: 14, fontWeight: 600, color: '#4a5570' }}>
+                  {subjectPrompt.student.father ? `S/O ${subjectPrompt.student.father} · ` : ''}
+                  Class {subjectPrompt.student.cls} · Seat {subjectPrompt.student.seat || '—'}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubjectPrompt(null)}
+              disabled={promptBusy}
+            >
+              ✕ Cancel
+            </button>
+          </div>
+
+          {subjectPrompt.suggestedSubject && (
+            <div className="row" style={{ marginBottom: 0 }}>
+              <button
+                type="button"
+                className="pri"
+                disabled={promptBusy}
+                onClick={() => confirmPromptSubject(subjectPrompt.suggestedSubject)}
+                style={{ background: '#01411c', padding: '10px 18px', fontSize: 14.5 }}
+              >
+                {promptBusy
+                  ? 'Marking Present…'
+                  : `✓ Mark Present for ${subjectPrompt.suggestedSubject} (Recommended per Timetable)`}
+              </button>
+            </div>
+          )}
+
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#33415c' }}>
+            Or tap any scheduled subject from Class {subjectPrompt.student.cls} Timetable:
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(205px, 1fr))',
+              gap: 8,
+            }}
+          >
+            {subjectPrompt.schedule.map((item, idx) => {
+              const isPresent = item.attendance?.status === 'P';
+              const isSuggested = item.subject === subjectPrompt.suggestedSubject;
+              return (
+                <button
+                  key={item.subject}
+                  type="button"
+                  disabled={promptBusy}
+                  onClick={() => confirmPromptSubject(item.subject)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '9px 11px',
+                    borderRadius: 10,
+                    border: isSuggested ? '2px solid #01411c' : '1px solid #c6d6cc',
+                    background: isPresent ? '#e8f8ef' : '#fff',
+                    display: 'grid',
+                    gap: 2,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <b style={{ color: '#0b2447', fontSize: 13.5 }}>
+                      {idx + 1}. {item.subject}
+                    </b>
+                    {item.isToday ? (
+                      <span
+                        style={{
+                          background: '#01411c',
+                          color: '#fff',
+                          fontSize: 10,
+                          fontWeight: 800,
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                        }}
+                      >
+                        TODAY
+                      </span>
+                    ) : isPresent ? (
+                      <span style={{ color: '#0c7a3b', fontSize: 11, fontWeight: 800 }}>✓ Present</span>
+                    ) : null}
+                  </div>
+                  <small style={{ color: '#5a6580', fontSize: 11.5 }}>
+                    {item.examDate ? `${item.examDateFormatted} · ${item.examTime}` : item.examTime}
+                  </small>
+                </button>
+              );
+            })}
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#33415c', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={lockAfterPrompt}
+              onChange={(e) => setLockAfterPrompt(e.target.checked)}
+            />
+            Keep chosen subject locked for fast continuous hall scanning of remaining students
+          </label>
+        </div>
+      )}
+
       {/* Scope & Subject controls */}
       <div
         style={{
@@ -504,6 +766,22 @@ export default function QrAttendanceScanner({
               >
                 Selected class ({cls})
               </button>
+              {scopeMode === 'single-class' && (
+                <select
+                  aria-label="Choose class for attendance"
+                  value={cls}
+                  onChange={(e) => {
+                    setCls(e.target.value);
+                    if (onSelectClass) onSelectClass(e.target.value);
+                  }}
+                >
+                  {CLASSES.map((c) => (
+                    <option key={c} value={c}>
+                      Class {c}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button
                 type="button"
                 className={'pill ' + (scopeMode === 'junior' ? 'on' : '')}
@@ -519,11 +797,22 @@ export default function QrAttendanceScanner({
                 All classes taking subject
               </button>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-                <span>Today&apos;s Paper:</span>
+                <span>Timetable Paper:</span>
                 <select value={subject} onChange={(e) => setSubject(e.target.value)}>
-                  {availableSubjects.map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
+                  {availableSubjects.map((s) => {
+                    const ttRow = (timetable?.[classLevel] || []).find((r) => r.subject === s);
+                    const dateNote = ttRow?.examDate
+                      ? ttRow.examDate === todayIso
+                        ? ' — TODAY'
+                        : ` (${ttRow.examDate})`
+                      : '';
+                    return (
+                      <option key={s} value={s}>
+                        {s}
+                        {dateNote}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
             </>
@@ -553,10 +842,35 @@ export default function QrAttendanceScanner({
           )}
         </div>
 
+        {!lockedSubject && (
+          <div className="row" style={{ marginBottom: 0 }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: '#33415c' }}>When QR is scanned:</span>
+            <button
+              type="button"
+              className={'pill ' + (askSubjectOnScan ? 'on' : '')}
+              onClick={() => setAskSubjectOnScan(true)}
+            >
+              🗓️ Ask Subject from Timetable
+            </button>
+            <button
+              type="button"
+              className={'pill ' + (!askSubjectOnScan ? 'on' : '')}
+              onClick={() => setAskSubjectOnScan(false)}
+            >
+              ⚡ Instant Mark for {activeSub}
+            </button>
+            {todayTimetablePaper && (
+              <span style={{ fontSize: 12.5, color: '#0c7a3b', fontWeight: 700 }}>
+                📅 Scheduled today ({classLevel}): {todayTimetablePaper.subject} ({todayTimetablePaper.examTime})
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="row" style={{ marginBottom: 0 }}>
           {!cameraOn ? (
             <button type="button" className="pri" onClick={startCamera}>
-              📷 Start Live Camera QR Scanner ({activeSub})
+              📷 Start Live Camera QR Scanner ({!lockedSubject && askSubjectOnScan ? 'Timetable Prompt' : activeSub})
             </button>
           ) : (
             <button type="button" className="del" onClick={stopCamera}>
@@ -579,12 +893,12 @@ export default function QrAttendanceScanner({
             style={{ display: 'inline-flex', gap: 6, flex: '1 1 240px' }}
           >
             <input
-              placeholder="USB QR scanner gun or paste QR verification link…"
+              placeholder="USB QR scanner gun or paste student slip QR link…"
               value={manualInput}
               onChange={(e) => setManualInput(e.target.value)}
               style={{ flex: 1, minWidth: 180 }}
             />
-            <button type="submit">Verify &amp; Mark</button>
+            <button type="submit">Scan / Verify</button>
           </form>
         </div>
 
@@ -603,7 +917,11 @@ export default function QrAttendanceScanner({
             }}
           >
             <div style={{ fontSize: 13, fontWeight: 600 }}>
-              Point camera at the <b style={{ color: '#6ee7b7' }}>{activeSub}</b> QR box on the student&apos;s Exam Slip
+              {!lockedSubject && askSubjectOnScan ? (
+                <>Point camera at the student&apos;s <b style={{ color: '#6ee7b7' }}>single Exam Slip QR</b> — it will ask which timetable subject to mark</>
+              ) : (
+                <>Point camera at the student&apos;s <b style={{ color: '#6ee7b7' }}>Exam Slip QR</b> to mark <b style={{ color: '#6ee7b7' }}>{activeSub}</b></>
+              )}
             </div>
             <video
               ref={videoRef}
@@ -628,18 +946,9 @@ export default function QrAttendanceScanner({
             style={{
               padding: '8px 14px',
               fontSize: 13.5,
-              background:
-                scanBanner.type === 'warn'
-                  ? '#fff8e6'
-                  : undefined,
-              color:
-                scanBanner.type === 'warn'
-                  ? '#9a6700'
-                  : undefined,
-              borderColor:
-                scanBanner.type === 'warn'
-                  ? '#f5d487'
-                  : undefined,
+              background: scanBanner.type === 'warn' ? '#fff8e6' : undefined,
+              color: scanBanner.type === 'warn' ? '#9a6700' : undefined,
+              borderColor: scanBanner.type === 'warn' ? '#f5d487' : undefined,
             }}
           >
             {scanBanner.text}
@@ -651,7 +960,7 @@ export default function QrAttendanceScanner({
             <b>Recent QR scans:</b>{' '}
             {recentScans.map((r, idx) => (
               <span key={`${r.studentId}-${r.subject}-${idx}`} style={{ marginRight: 10 }}>
-                ✓ <b>{r.cls}</b> Seat {r.seat} ({r.name})
+                ✓ <b>{r.cls}</b> Seat {r.seat} ({r.name} · {r.subject})
               </span>
             ))}
           </div>

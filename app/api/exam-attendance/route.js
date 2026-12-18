@@ -1,10 +1,13 @@
 import {
   fetchExamAttendance,
+  inspectExamSlipQr,
   scanExamSlipQr,
   updateExamAttendanceEntries,
 } from '../../../lib/exam-slips';
+import { enforceCampusGeofence } from '../../../lib/geofence';
 import { isStaffAuthenticated, unauthorizedStaffResponse } from '../../../lib/staff-auth';
 import { getActiveSubjectSession } from '../../../lib/subject-auth';
+import { getActiveTeacherSession } from '../../../lib/teacher-auth';
 import { CLASSES } from '../../../lib/subjects';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +15,20 @@ export const dynamic = 'force-dynamic';
 async function resolveActor(request) {
   if (isStaffAuthenticated(request)) {
     return { role: 'staff', label: 'Office Staff', allowedClasses: null, subject: null };
+  }
+  const viewTeacher = await getActiveTeacherSession(request);
+  if (viewTeacher) {
+    const label = viewTeacher.designation
+      ? `${viewTeacher.name} (${viewTeacher.designation})`
+      : viewTeacher.name || 'Teacher';
+    return {
+      role: 'teacher',
+      label,
+      allowedClasses: null,
+      subject: null,
+      teacherName: viewTeacher.name,
+      empNo: viewTeacher.empNo,
+    };
   }
   const teacher = await getActiveSubjectSession(request);
   if (teacher) {
@@ -53,9 +70,14 @@ function errorResponse(label, err) {
       { status: 400, headers: { 'Cache-Control': 'no-store' } }
     );
   }
-  if (err?.code === 'FORBIDDEN_CLASS') {
+  if (err?.code === 'FORBIDDEN_CLASS' || err?.code === 'GEOFENCE_REQUIRED' || err?.code === 'OUTSIDE_GEOFENCE') {
     return Response.json(
-      { error: err.message, code: err.code },
+      {
+        error: err.message,
+        code: err.code,
+        distanceMeters: err.distanceMeters,
+        radiusMeters: err.radiusMeters,
+      },
       { status: 403, headers: { 'Cache-Control': 'no-store' } }
     );
   }
@@ -129,16 +151,38 @@ export async function POST(request) {
     return Response.json({ error: 'Invalid request.' }, { status: 400 });
   }
 
-  const expectedSubject =
+  const rawInput = body?.token || body?.url || '';
+
+  if (body?.inspect && who.role !== 'subject') {
+    try {
+      const inspected = await inspectExamSlipQr({
+        rawInput,
+        allowedClasses: who.allowedClasses,
+      });
+      return Response.json(
+        { ok: true, needsSubject: true, ...inspected },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    } catch (err) {
+      return errorResponse('Could not verify Exam Slip QR', err);
+    }
+  }
+
+  const chosenSubject =
     who.role === 'subject'
       ? who.subject
-      : String(body?.expectedSubject || '').trim();
+      : String(body?.subject || body?.expectedSubject || '').trim();
 
   try {
+    await enforceCampusGeofence({
+      actionScope: 'attendance',
+      suppliedGeo: body?.geo || null,
+      bypass: who.role === 'staff',
+    });
     const result = await scanExamSlipQr({
-      rawInput: body?.token || body?.url || '',
+      rawInput,
       actorLabel: who.label,
-      expectedSubject,
+      subject: chosenSubject,
       allowedClasses: who.allowedClasses,
     });
     return Response.json({ ok: true, ...result }, { headers: { 'Cache-Control': 'no-store' } });
@@ -159,6 +203,11 @@ export async function PATCH(request) {
   }
 
   try {
+    await enforceCampusGeofence({
+      actionScope: 'attendance',
+      suppliedGeo: body?.geo || null,
+      bypass: who.role === 'staff',
+    });
     await updateExamAttendanceEntries({
       entries: body?.entries || [],
       actorLabel: who.label,

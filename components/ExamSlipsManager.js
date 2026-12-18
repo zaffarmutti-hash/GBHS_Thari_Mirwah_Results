@@ -36,6 +36,7 @@ export default function ExamSlipsManager({
   studentsByClass,
   initialSubTab = 'slips',
   initialScanToken = '',
+  initialScanSubject = '',
   onConsumedScanToken,
 }) {
   const [subTab, setSubTab] = useState(initialScanToken ? 'scan' : initialSubTab);
@@ -215,7 +216,7 @@ export default function ExamSlipsManager({
       {subTab === 'slips' && (
         <>
           <p className="note">
-            Each candidate&apos;s <b>Examination Admit Slip</b> includes their class &amp; seat details, the complete <b>subject timetable</b>, and a <b>dedicated signed QR code for every subject</b> ({classSubs.length} subject QRs per slip in {cls}).
+            Each candidate&apos;s <b>Examination Admit Slip</b> (2 slips per A4 page) includes their student details, the complete <b>{classSubs.length}-subject timetable</b>, and <b>one single unique student QR code</b>. When an invigilator scans the QR, the system prompts for the subject according to the timetable.
             {pdfBusy && <span className="warn">Preparing {pdfBusy} Exam Slips PDF…</span>}
           </p>
 
@@ -284,7 +285,7 @@ export default function ExamSlipsManager({
               style={{ minWidth: 240 }}
             />
             <span style={{ fontSize: 13, color: '#5a6580' }}>
-              Showing {filteredStudents.length} of {classList.length} candidates in <b>{cls}</b> ({classSubs.length} subject QRs per slip)
+              Showing {filteredStudents.length} of {classList.length} candidates in <b>{cls}</b> ({classSubs.length} timetable papers · 1 unique QR per student)
             </span>
           </div>
 
@@ -296,7 +297,7 @@ export default function ExamSlipsManager({
                   <th>Seat No.</th>
                   <th>Name of candidate</th>
                   <th>Father&apos;s name</th>
-                  <th className="c">Subjects &amp; QRs</th>
+                  <th className="c">Timetable &amp; QR</th>
                   <th className="c">Individual Slip</th>
                 </tr>
               </thead>
@@ -312,7 +313,7 @@ export default function ExamSlipsManager({
                       <td><b>{s.seat || '—'}</b></td>
                       <td className="nm">{s.name}</td>
                       <td>{s.father || '—'}</td>
-                      <td className="c">{classSubs.length} subjects · {classSubs.length} QRs</td>
+                      <td className="c">{classSubs.length} papers · 1 unique QR</td>
                       <td className="c">
                         <button
                           type="button"
@@ -340,7 +341,7 @@ export default function ExamSlipsManager({
       {subTab === 'timetable' && (
         <div style={{ display: 'grid', gap: 12 }}>
           <p className="note">
-            Set the examination date, timing, and optional hall/room for each subject. These dates print directly on the <b>Exam Slips PDF</b> alongside each subject&apos;s individual QR code.
+            Set the examination date, timing, and optional hall/room for each subject. These dates print directly in the <b>Exam Slips PDF</b> timetable table and guide subject selection when an invigilator scans a student&apos;s QR code.
           </p>
 
           <div className="pills" style={{ marginBottom: 0 }}>
@@ -466,6 +467,7 @@ export default function ExamSlipsManager({
           selectedClass={cls}
           allowedClasses={CLASSES}
           initialScanToken={initialScanToken}
+          initialScanSubject={initialScanSubject}
           onConsumedScanToken={onConsumedScanToken}
         />
       )}

@@ -1,6 +1,7 @@
 import { fetchTimetable, saveTimetable } from '../../../lib/exam-slips';
 import { isStaffAuthenticated, unauthorizedStaffResponse } from '../../../lib/staff-auth';
 import { getActiveSubjectSession } from '../../../lib/subject-auth';
+import { getActiveTeacherSession } from '../../../lib/teacher-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,8 +21,9 @@ function errorResponse(label, err) {
 
 export async function GET(request) {
   const isStaff = isStaffAuthenticated(request);
-  const subjectTeacher = isStaff ? null : await getActiveSubjectSession(request);
-  if (!isStaff && !subjectTeacher) return unauthorizedStaffResponse();
+  const viewTeacher = isStaff ? null : await getActiveTeacherSession(request);
+  const subjectTeacher = isStaff || viewTeacher ? null : await getActiveSubjectSession(request);
+  if (!isStaff && !viewTeacher && !subjectTeacher) return unauthorizedStaffResponse();
 
   try {
     const timetable = await fetchTimetable();

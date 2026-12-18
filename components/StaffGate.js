@@ -13,19 +13,25 @@ export default function StaffGate({
   setLoginMode,
   loginSubject = 'Urdu',
   setLoginSubject,
+  teacherIdentifier = '',
+  setTeacherIdentifier,
   error,
   checking,
   mustChange,
   onUnlock,
   onUnlockSubject,
+  onUnlockTeacher,
   onChangePassword,
 }) {
   const isSubject = !mustChange && loginMode === 'subject';
+  const isTeacher = !mustChange && loginMode === 'teacher';
   const handleSubmit = mustChange
     ? onChangePassword
-    : isSubject
-      ? onUnlockSubject
-      : onUnlock;
+    : isTeacher
+      ? onUnlockTeacher
+      : isSubject
+        ? onUnlockSubject
+        : onUnlock;
 
   return (
     <div className="portal-root">
@@ -53,10 +59,17 @@ export default function StaffGate({
               </button>
               <button
                 type="button"
+                className={'pill ' + (loginMode === 'teacher' ? 'on' : '')}
+                onClick={() => setLoginMode('teacher')}
+              >
+                Teacher (View &amp; QR)
+              </button>
+              <button
+                type="button"
                 className={'pill ' + (loginMode === 'subject' ? 'on' : '')}
                 onClick={() => setLoginMode('subject')}
               >
-                Subject Teacher
+                Subject Marks
               </button>
             </div>
           )}
@@ -64,16 +77,20 @@ export default function StaffGate({
           <h1>
             {mustChange
               ? 'Change your Portal PIN'
-              : isSubject
-                ? 'Subject Teacher Marks'
-                : 'Secured staff portal'}
+              : isTeacher
+                ? 'Teacher View & QR Attendance'
+                : isSubject
+                  ? 'Subject Teacher Marks'
+                  : 'Secured staff portal'}
           </h1>
           <p>
             {mustChange
               ? 'First sign-in requires changing the temporary PIN. Set a new Portal PIN or password (at least 6 characters) before continuing to school records.'
-              : isSubject
-                ? 'Select your subject and enter your Subject Teacher PIN. You can set the paper total; passing is always 33% of that total. Students appear in GR / seat ascending order.'
-                : 'General Register, teachers’ service records, identity cards, and examination office. Authorised school staff only.'}
+              : isTeacher
+                ? 'Sign in with your Personal ID (PID) and Teacher PIN for view-only access to all classes, marksheets, and General Register — plus Web Browser QR scanning to mark and download exam attendance.'
+                : isSubject
+                  ? 'Select your subject and enter your Subject Teacher PIN. You can set the paper total; passing is always 33% of that total. Students appear in GR / seat ascending order.'
+                  : 'General Register, teachers’ service records, identity cards, and examination office. Authorised school staff only.'}
           </p>
           {checking ? (
             <p>Checking session…</p>
@@ -108,6 +125,42 @@ export default function StaffGate({
               </label>
               {error && <div className="warn">⚠ {error}</div>}
               <button className="pri" type="submit">Save new PIN and continue</button>
+            </>
+          ) : isTeacher ? (
+            <>
+              <label>
+                Personal ID (PID) or Full Name
+                <input
+                  type="text"
+                  autoComplete="username"
+                  maxLength={120}
+                  value={teacherIdentifier}
+                  onChange={(e) => setTeacherIdentifier && setTeacherIdentifier(e.target.value)}
+                  placeholder="e.g. 10304477 or ANSAR ALI"
+                  autoFocus={!teacherIdentifier}
+                />
+              </label>
+              <label>
+                Teacher PIN
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  minLength={4}
+                  maxLength={128}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter your Teacher PIN"
+                  autoFocus={Boolean(teacherIdentifier)}
+                  required
+                />
+              </label>
+              {error && <div className="warn">⚠ {error}</div>}
+              <button className="pri" type="submit">
+                Open Teacher Portal &amp; Browser QR Scanner
+              </button>
+              <p className="hint">
+                View-only mode: marksheets, class rosters, and General Register cannot be edited. Live web browser QR scanning and attendance PDF downloads are enabled.
+              </p>
             </>
           ) : isSubject ? (
             <>

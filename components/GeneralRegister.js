@@ -18,7 +18,14 @@ import { compareGrNo } from '../lib/results';
 
 const PAGE = 40;
 
-export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, onPrint }) {
+export default function GeneralRegister({
+  rows,
+  setRows,
+  queue,
+  scheduleFlush,
+  onPrint,
+  readOnly = false,
+}) {
   const [q, setQ] = useState('');
   const [klass, setKlass] = useState('all');
   const [sec, setSec] = useState('all');
@@ -26,6 +33,7 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
   const [page, setPage] = useState(0);
   const [editDraft, setEditDraft] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  const [viewRow, setViewRow] = useState(null);
 
   const classes = ['all', ...CURRENT_GR_CLASSES, ...GR_ARCHIVE_CLASSES];
 
@@ -199,12 +207,18 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
           <option>Transferred</option>
           <option>Struck off</option>
         </select>
-        <button className="pri" onClick={addRow}>+ Admit student</button>
-        <button onClick={normalizeSequence}>Block letters + sequence S.No</button>
-        <button onClick={exportCsv}>Export CSV</button>
-        <label className="file-btn">Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
+        {!readOnly && (
+          <>
+            <button className="pri" onClick={addRow}>+ Admit student</button>
+            <button onClick={normalizeSequence}>Block letters + sequence S.No</button>
+            <button onClick={exportCsv}>Export CSV</button>
+            <label className="file-btn">Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
+          </>
+        )}
         <button disabled={!filtered.length} onClick={() => onPrint('gr-sheet', filtered)}>Print register</button>
-        <button disabled={!filtered.length} onClick={() => onPrint('id-students', filtered)}>Print student cards</button>
+        {!readOnly && (
+          <button disabled={!filtered.length} onClick={() => onPrint('id-students', filtered)}>Print student cards</button>
+        )}
       </div>
       <div className="scroll" style={{ maxHeight: '62vh' }}>
         <table className="grid gr-table">
@@ -225,8 +239,14 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
                   </td>
                 ))}
                 <td className="c gr-actions">
-                  <button type="button" onClick={() => editRow(r)}>Edit</button>
-                  <button type="button" className="del" onClick={() => delRow(r.id)}>Delete</button>
+                  {readOnly ? (
+                    <button type="button" onClick={() => setViewRow(r)}>View</button>
+                  ) : (
+                    <>
+                      <button type="button" onClick={() => editRow(r)}>Edit</button>
+                      <button type="button" className="del" onClick={() => delRow(r.id)}>Delete</button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}
@@ -238,7 +258,48 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
         <span>Page {safePage + 1} / {pages}</span>
         <button disabled={safePage >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next</button>
       </div>
-      {editDraft && (
+      {viewRow && (
+        <div
+          className="gr-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setViewRow(null);
+          }}
+        >
+          <div className="gr-edit-modal">
+            <div className="gr-modal-head">
+              <div>
+                <b>General Register Record (View Only)</b>
+                <small>GR {viewRow.gr_no || '—'} · {viewRow.student_name || '—'}</small>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setViewRow(null)}>×</button>
+            </div>
+            <div className="gr-edit-grid">
+              {GR_COLUMNS.map((column) => (
+                <div key={column.key} style={{ display: 'grid', gap: 2 }}>
+                  <span style={{ fontSize: 11.5, color: '#5a6580', fontWeight: 600 }}>{column.label}</span>
+                  <div
+                    style={{
+                      padding: '7px 10px',
+                      borderRadius: 8,
+                      background: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                      fontSize: 13.5,
+                      color: '#0b2447',
+                    }}
+                  >
+                    {viewRow[column.key] || '—'}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="gr-modal-actions">
+              <button type="button" onClick={() => setViewRow(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {!readOnly && editDraft && (
         <div className="gr-modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) {
             setEditDraft(null);

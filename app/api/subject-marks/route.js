@@ -1,3 +1,4 @@
+import { enforceCampusGeofence } from '../../../lib/geofence';
 import { isStaffAuthConfigured } from '../../../lib/staff-auth';
 import {
   clearSubjectSessionCookie,
@@ -15,6 +16,17 @@ function cookieIsSecure(request) {
 }
 
 function errorResponse(label, err) {
+  if (err?.code === 'GEOFENCE_REQUIRED' || err?.code === 'OUTSIDE_GEOFENCE') {
+    return Response.json(
+      {
+        error: err.message,
+        code: err.code,
+        distanceMeters: err.distanceMeters,
+        radiusMeters: err.radiusMeters,
+      },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   console.error(`${label} failed:`, err.message);
   if (err?.code === 'NO_DB_URL') {
     return Response.json(
@@ -89,6 +101,11 @@ export async function POST(request) {
   }
 
   try {
+    await enforceCampusGeofence({
+      actionScope: 'login',
+      suppliedGeo: body?.geo || null,
+      bypass: false,
+    });
     const teacher = await verifySubjectTeacherPin(subject, pin);
     if (!teacher) {
       return Response.json(

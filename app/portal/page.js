@@ -12,7 +12,11 @@ import IdentityCards from '../../components/IdentityCards';
 import SingleSubjectEntry from '../../components/SingleSubjectEntry';
 import SubjectPinsManager from '../../components/SubjectPinsManager';
 import SubjectTeacherDesk from '../../components/SubjectTeacherDesk';
+import TeacherPinsManager from '../../components/TeacherPinsManager';
+import TeacherPortalDesk from '../../components/TeacherPortalDesk';
+import GeofenceSettingsCard from '../../components/GeofenceSettingsCard';
 import ExamSlipsManager from '../../components/ExamSlipsManager';
+import { fetchWithGeofenceRetry } from '../../lib/client-geo';
 import { downloadPdf } from '../../lib/download-pdf';
 
 const KEY = 'gbhs-result-v1';
@@ -57,6 +61,7 @@ const Chip = ({ r }) => (
 const NAV = [
   ['register', '📒', 'General Register'],
   ['teachers', '🧑‍🏫', 'Teachers'],
+  ['teacher-pins', '🪪', 'Teacher PINs'],
   ['students', '👥', 'Exam roster'],
   ['exam-slips', '🎫', 'Exam slips & QR'],
   ['marks', '✏️', 'Marks entry'],
@@ -99,9 +104,12 @@ export default function Page() {
   const [pinNotice, setPinNotice] = useState({ type: '', text: '' });
   const [loginMode, setLoginMode] = useState('office');
   const [loginSubject, setLoginSubject] = useState('Urdu');
+  const [teacherIdentifier, setTeacherIdentifier] = useState('');
   const [subjectDesk, setSubjectDesk] = useState(null);
+  const [teacherDesk, setTeacherDesk] = useState(null);
   const [markSub, setMarkSub] = useState('all');
   const [pendingScanToken, setPendingScanToken] = useState('');
+  const [pendingScanSubject, setPendingScanSubject] = useState('');
   const [inquiries, setInquiries] = useState([]);
   const [register, setRegister] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -278,6 +286,7 @@ export default function Page() {
   useEffect(() => {
     let cancelled = false;
     let preferSubject = false;
+    let preferTeacher = false;
     try {
       const params = new URLSearchParams(window.location.search);
       const scanParam = params.get('scan');
@@ -285,14 +294,22 @@ export default function Page() {
         setPendingScanToken(scanParam);
         setTab('exam-slips');
       }
+      const pidParam = params.get('pid');
+      if (pidParam) {
+        setTeacherIdentifier(pidParam);
+      }
+      const modeParam = params.get('mode');
       const qSub = params.get('subject');
       if (qSub && ALL_SUBJECTS.includes(qSub)) {
+        if (scanParam) setPendingScanSubject(qSub);
         setLoginSubject(qSub);
+      }
+      if (modeParam === 'subject') {
         setLoginMode('subject');
         preferSubject = true;
-      } else if (params.get('mode') === 'subject') {
-        setLoginMode('subject');
-        preferSubject = true;
+      } else if (modeParam === 'teacher') {
+        setLoginMode('teacher');
+        preferTeacher = true;
       }
     } catch {}
 
@@ -301,15 +318,24 @@ export default function Page() {
         ok: r.ok,
         body: await r.json().catch(() => ({})),
       })),
+      fetch('/api/teacher-view?check=1', { cache: 'no-store' }).then(async (r) => ({
+        ok: r.ok,
+        body: await r.json().catch(() => ({})),
+      })),
       fetch('/api/subject-marks?check=1', { cache: 'no-store' }).then(async (r) => ({
         ok: r.ok,
         body: await r.json().catch(() => ({})),
       })),
     ])
-      .then(([staffRes, subRes]) => {
+      .then(([staffRes, teacherRes, subRes]) => {
         if (cancelled) return;
         if (!staffRes.ok) {
           throw new Error(staffRes.body?.error || 'Could not verify staff session.');
+        }
+        if (preferTeacher && teacherRes.ok && teacherRes.body?.authenticated) {
+          setTeacherDesk(teacherRes.body);
+          setGate('teacher');
+          return;
         }
         if (preferSubject && subRes.ok && subRes.body?.authenticated) {
           setSubjectDesk(subRes.body);
@@ -318,6 +344,11 @@ export default function Page() {
         }
         if (staffRes.body?.authenticated) {
           setGate(staffRes.body.mustChange ? 'change' : 'ok');
+          return;
+        }
+        if (teacherRes.ok && teacherRes.body?.authenticated) {
+          setTeacherDesk(teacherRes.body);
+          setGate('teacher');
           return;
         }
         if (subRes.ok && subRes.body?.authenticated) {
@@ -684,12 +715,10 @@ export default function Page() {
     setAuthError('');
     setGate('checking');
     try {
-      const response = await fetch('/api/subject-marks', {
+      const { res: response, body } = await fetchWithGeofenceRetry('/api/subject-marks', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subject: loginSubject, pin: password }),
+        payload: { subject: loginSubject, pin: password },
       });
-      const body = await response.json();
       if (!response.ok) {
         setAuthError(body.error || 'Could not verify Subject Teacher PIN.');
         setGate('need');
@@ -698,8 +727,31 @@ export default function Page() {
       setPassword('');
       setSubjectDesk(body);
       setGate('subject');
-    } catch {
-      setAuthError('Could not verify Subject Teacher PIN. Try again.');
+    } catch (err) {
+      setAuthError(err?.message || 'Could not verify Subject Teacher PIN. Try again.');
+      setGate('need');
+    }
+  };
+
+  const unlockTeacher = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setGate('checking');
+    try {
+      const { res: response, body } = await fetchWithGeofenceRetry('/api/teacher-view', {
+        method: 'POST',
+        payload: { identifier: teacherIdentifier, pin: password },
+      });
+      if (!response.ok) {
+        setAuthError(body.error || 'Could not verify Teacher PIN.');
+        setGate('need');
+        return;
+      }
+      setPassword('');
+      setTeacherDesk(body);
+      setGate('teacher');
+    } catch (err) {
+      setAuthError(err?.message || 'Could not verify Teacher PIN. Try again.');
       setGate('need');
     }
   };
@@ -892,6 +944,26 @@ export default function Page() {
     [markSub, scheduleFlush]
   );
 
+  if (gate === 'teacher' && teacherDesk) {
+    return (
+      <TeacherPortalDesk
+        initialData={teacherDesk}
+        initialScanToken={pendingScanToken}
+        initialScanSubject={pendingScanSubject}
+        onConsumedScanToken={() => {
+          setPendingScanToken('');
+          setPendingScanSubject('');
+        }}
+        onSignOut={() => {
+          setTeacherDesk(null);
+          setPassword('');
+          setAuthError('');
+          setGate('need');
+        }}
+      />
+    );
+  }
+
   if (gate === 'subject' && subjectDesk) {
     return (
       <SubjectTeacherDesk
@@ -924,11 +996,14 @@ export default function Page() {
         }}
         loginSubject={loginSubject}
         setLoginSubject={setLoginSubject}
+        teacherIdentifier={teacherIdentifier}
+        setTeacherIdentifier={setTeacherIdentifier}
         error={authError}
         checking={gate === 'checking'}
         mustChange={gate === 'change'}
         onUnlock={unlock}
         onUnlockSubject={unlockSubject}
+        onUnlockTeacher={unlockTeacher}
         onChangePassword={changePassword}
       />
     );
@@ -1062,7 +1137,11 @@ export default function Page() {
               queue={officeRef}
               scheduleFlush={scheduleOffice}
               onPrint={downloadDoc}
+              onOpenTeacherPins={() => setTab('teacher-pins')}
             />
+          )}
+          {tab === 'teacher-pins' && (
+            <TeacherPinsManager onOpenTeachersTab={() => setTab('teachers')} />
           )}
           {tab === 'cards' && (
             <IdentityCards register={register} teachers={teachers} onPrint={downloadDoc} />
@@ -1081,7 +1160,11 @@ export default function Page() {
               cls={cls}
               studentsByClass={db.students}
               initialScanToken={pendingScanToken}
-              onConsumedScanToken={() => setPendingScanToken('')}
+              initialScanSubject={pendingScanSubject}
+              onConsumedScanToken={() => {
+                setPendingScanToken('');
+                setPendingScanSubject('');
+              }}
             />
           )}
           {EXAM_TABS.has(tab) && tab !== 'exam-slips' && !(tab === 'marks' && markSub !== 'all') && (
@@ -1258,6 +1341,8 @@ export default function Page() {
                 </div>
                 <small>All students, marks, and settings are stored in your Neon Postgres database (with a local browser cache for instant loading).</small>
               </div>
+
+              <GeofenceSettingsCard />
 
               <form
                 onSubmit={rotatePinInSettings}
