@@ -1,9 +1,12 @@
 import { fetchClassExam, fetchSubjectAwardList, getSql } from '../../../lib/db';
+import { fetchExamAttendance, fetchExamSlipStudents, JUNIOR_CLASSES } from '../../../lib/exam-slips';
 import { isLeaveMonth, leaveCountsByTeacher } from '../../../lib/teacher-leave';
 import { listLeave } from '../../../lib/teacher-leave-store';
 import { fetchRegisterByIds, fetchTeachersByIds } from '../../../lib/office';
 import { publicOrigin } from '../../../lib/doc-verify';
 import {
+  buildExamAttendancePdf,
+  buildExamSlipsPdf,
   buildIdCardsPdf,
   buildLeavingCertificatesPdf,
   buildRegisterPdf,
@@ -29,6 +32,8 @@ const KINDS = new Set([
   'id-students',
   'id-teachers',
   'leaving',
+  'exam-slips',
+  'attendance-sheet',
 ]);
 
 function cleanIds(raw) {
@@ -72,20 +77,72 @@ export async function POST(request) {
   if (!KINDS.has(kind)) {
     return Response.json({ error: 'Unknown document type.' }, { status: 400 });
   }
-  if (who.role === 'subject' && kind !== 'subject-sheet') {
+  if (who.role === 'subject' && kind !== 'subject-sheet' && kind !== 'attendance-sheet') {
     return Response.json(
-      { error: 'Subject teachers may download only their subject award list.' },
+      { error: 'Subject teachers may download only their subject award list or subject attendance register.' },
       { status: 403 }
     );
   }
 
   const origin = publicOrigin(request);
   const ids = cleanIds(body?.ids);
-  if (kind !== 'sheet' && Array.isArray(body.ids) && !ids.length) {
+  if (kind !== 'sheet' && kind !== 'exam-slips' && kind !== 'attendance-sheet' && Array.isArray(body.ids) && !ids.length) {
     return Response.json({ error: 'No records match the print selection.' }, { status: 400 });
   }
 
   try {
+    if (kind === 'exam-slips') {
+      const requestedClasses = Array.isArray(body?.classes)
+        ? body.classes.filter((c) => CLASSES.includes(c))
+        : body?.class && CLASSES.includes(String(body.class).trim())
+          ? [String(body.class).trim()]
+          : JUNIOR_CLASSES;
+      const slipData = await fetchExamSlipStudents({
+        classes: requestedClasses,
+        studentIds: ids,
+      });
+      const built = await buildExamSlipsPdf({
+        origin,
+        cfg: slipData.cfg,
+        timetable: slipData.timetable,
+        students: slipData.students,
+        label: String(body?.classLabel || (ids.length === 1 ? '' : requestedClasses.join('-'))),
+      });
+      return pdfFileResponse(built.buffer, built.filename);
+    }
+
+    if (kind === 'attendance-sheet') {
+      const subject =
+        who.role === 'subject'
+          ? who.teacher.subject
+          : String(body?.subject || '').trim();
+      if (subject && !ALL_SUBJECTS.includes(subject)) {
+        return Response.json({ error: 'Select a valid subject.' }, { status: 400 });
+      }
+      let targetClasses = Array.isArray(body?.classes)
+        ? body.classes.filter((c) => CLASSES.includes(c))
+        : body?.class && CLASSES.includes(String(body.class).trim())
+          ? [String(body.class).trim()]
+          : JUNIOR_CLASSES;
+      if (who.role === 'subject') {
+        targetClasses = targetClasses.filter((c) => who.teacher.allowedClasses.includes(c));
+        if (!targetClasses.length) targetClasses = who.teacher.allowedClasses;
+      }
+      const attData = await fetchExamAttendance({ classes: targetClasses, subject });
+      const filteredStudents = ids.length
+        ? attData.students.filter((s) => ids.includes(s.id))
+        : attData.students;
+      const built = await buildExamAttendancePdf({
+        origin,
+        cfg: attData.cfg,
+        classes: targetClasses,
+        subject,
+        students: filteredStudents,
+        attendance: attData.attendance,
+      });
+      return pdfFileResponse(built.buffer, built.filename);
+    }
+
     if (kind === 'sheet' || kind === 'cards') {
       const cls = String(body?.class || '').trim();
       if (!CLASSES.includes(cls)) {

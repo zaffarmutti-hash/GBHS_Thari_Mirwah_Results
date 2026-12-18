@@ -4,11 +4,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { SCHOOL } from '../lib/school';
 import { downloadPdf } from '../lib/download-pdf';
+import QrAttendanceScanner from './QrAttendanceScanner';
 import SingleSubjectEntry from './SingleSubjectEntry';
 
-export default function SubjectTeacherDesk({ initialData, onSignOut }) {
+export default function SubjectTeacherDesk({
+  initialData,
+  onSignOut,
+  initialScanToken = '',
+  onConsumedScanToken,
+}) {
   const { teacher, cfg, students } = initialData;
   const [marks, setMarks] = useState(initialData.marks || {});
+  const [deskTab, setDeskTab] = useState(initialScanToken ? 'attendance' : 'marks');
   const [sync, setSync] = useState('synced'); // 'synced' | 'saving' | 'loading' | 'error'
   const [syncMsg, setSyncMsg] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -175,19 +182,45 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
         </div>
 
         <div className="wrap">
-          <SingleSubjectEntry
-            subject={teacher.subject}
-            allowedClasses={teacher.allowedClasses}
-            students={students}
-            getMark={getMark}
-            onSaveMark={onSaveMark}
-            max={max}
-            passMark={passMark}
-            passPct={Number(cfg.pass) || 33}
-            teacherName={teacher.teacherName}
-            onPrintAwardList={handlePrint}
-            pdfBusy={pdfBusy}
-          />
+          <div className="pills" style={{ marginBottom: 14 }}>
+            <button
+              type="button"
+              className={'pill ' + (deskTab === 'marks' ? 'on' : '')}
+              onClick={() => setDeskTab('marks')}
+            >
+              ✏️ Marks Entry ({teacher.subject})
+            </button>
+            <button
+              type="button"
+              className={'pill ' + (deskTab === 'attendance' ? 'on' : '')}
+              onClick={() => setDeskTab('attendance')}
+            >
+              📷 QR Exam Attendance ({teacher.subject})
+            </button>
+          </div>
+
+          {deskTab === 'attendance' ? (
+            <QrAttendanceScanner
+              lockedSubject={teacher.subject}
+              allowedClasses={teacher.allowedClasses}
+              initialScanToken={initialScanToken}
+              onConsumedScanToken={onConsumedScanToken}
+            />
+          ) : (
+            <SingleSubjectEntry
+              subject={teacher.subject}
+              allowedClasses={teacher.allowedClasses}
+              students={students}
+              getMark={getMark}
+              onSaveMark={onSaveMark}
+              max={max}
+              passMark={passMark}
+              passPct={Number(cfg.pass) || 33}
+              teacherName={teacher.teacherName}
+              onPrintAwardList={handlePrint}
+              pdfBusy={pdfBusy}
+            />
+          )}
         </div>
       </div>
 

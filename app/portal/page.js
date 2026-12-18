@@ -12,6 +12,7 @@ import IdentityCards from '../../components/IdentityCards';
 import SingleSubjectEntry from '../../components/SingleSubjectEntry';
 import SubjectPinsManager from '../../components/SubjectPinsManager';
 import SubjectTeacherDesk from '../../components/SubjectTeacherDesk';
+import ExamSlipsManager from '../../components/ExamSlipsManager';
 import { downloadPdf } from '../../lib/download-pdf';
 
 const KEY = 'gbhs-result-v1';
@@ -57,6 +58,7 @@ const NAV = [
   ['register', '📒', 'General Register'],
   ['teachers', '🧑‍🏫', 'Teachers'],
   ['students', '👥', 'Exam roster'],
+  ['exam-slips', '🎫', 'Exam slips & QR'],
   ['marks', '✏️', 'Marks entry'],
   ['subject-pins', '🔑', 'Subject PINs'],
   ['results', '📊', 'Results'],
@@ -65,7 +67,7 @@ const NAV = [
   ['inquiries', '✉️', 'Inquiries'],
   ['settings', '⚙️', 'Settings / Backup'],
 ];
-const EXAM_TABS = new Set(['students', 'marks', 'results', 'print']);
+const EXAM_TABS = new Set(['students', 'exam-slips', 'marks', 'results', 'print']);
 const emptyOffice = () => ({
   upsertRegister: new Map(),
   deleteRegister: new Set(),
@@ -99,6 +101,7 @@ export default function Page() {
   const [loginSubject, setLoginSubject] = useState('Urdu');
   const [subjectDesk, setSubjectDesk] = useState(null);
   const [markSub, setMarkSub] = useState('all');
+  const [pendingScanToken, setPendingScanToken] = useState('');
   const [inquiries, setInquiries] = useState([]);
   const [register, setRegister] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -277,6 +280,11 @@ export default function Page() {
     let preferSubject = false;
     try {
       const params = new URLSearchParams(window.location.search);
+      const scanParam = params.get('scan');
+      if (scanParam) {
+        setPendingScanToken(scanParam);
+        setTab('exam-slips');
+      }
       const qSub = params.get('subject');
       if (qSub && ALL_SUBJECTS.includes(qSub)) {
         setLoginSubject(qSub);
@@ -888,6 +896,8 @@ export default function Page() {
     return (
       <SubjectTeacherDesk
         initialData={subjectDesk}
+        initialScanToken={pendingScanToken}
+        onConsumedScanToken={() => setPendingScanToken('')}
         onSignOut={() => {
           setSubjectDesk(null);
           setPassword('');
@@ -1066,7 +1076,15 @@ export default function Page() {
               }}
             />
           )}
-          {EXAM_TABS.has(tab) && !(tab === 'marks' && markSub !== 'all') && (
+          {tab === 'exam-slips' && (
+            <ExamSlipsManager
+              cls={cls}
+              studentsByClass={db.students}
+              initialScanToken={pendingScanToken}
+              onConsumedScanToken={() => setPendingScanToken('')}
+            />
+          )}
+          {EXAM_TABS.has(tab) && tab !== 'exam-slips' && !(tab === 'marks' && markSub !== 'all') && (
           <div className="tiles">
             <div className="tile"><span>Students</span><b>{stats.n}</b></div>
             <div className="tile"><span>Marks completed</span><b>{stats.done}<i>/{stats.n}</i></b></div>
@@ -1188,6 +1206,12 @@ export default function Page() {
                 </button>
                 <button className="pri" disabled={!!pdfBusy} onClick={() => downloadDoc('cards')}>
                   Download result cards (PDF)
+                </button>
+                <button className="pri" disabled={!!pdfBusy} onClick={() => downloadDoc('exam-slips')}>
+                  Download {cls} exam slips with subject QRs (PDF)
+                </button>
+                <button disabled={!!pdfBusy} onClick={() => downloadDoc('attendance-sheet')}>
+                  Download {cls} QR attendance matrix (PDF)
                 </button>
               </div>
               <p className="note">Registers, leaving certificates and ID cards are downloaded from General Register, Teachers, and ID cards.</p>

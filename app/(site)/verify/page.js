@@ -1,4 +1,5 @@
 import { resolveVerifiedDocument } from '../../../lib/doc-lookup';
+import SlipVerifyAttendance from '../../../components/SlipVerifyAttendance';
 
 export const metadata = { title: 'Verify document' };
 
@@ -38,6 +39,7 @@ export default async function VerifyPage({ searchParams }) {
                 </tbody>
               </table>
               {result.note && <p style={{ marginTop: 16 }}>{result.note}</p>}
+              {result.slip && <SlipVerifyAttendance slip={result.slip} />}
             </article>
           ) : (
             <article className="site-card">
