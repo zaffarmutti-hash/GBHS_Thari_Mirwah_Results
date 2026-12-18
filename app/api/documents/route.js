@@ -1,4 +1,6 @@
-import { fetchClassExam, fetchSubjectAwardList } from '../../../lib/db';
+import { fetchClassExam, fetchSubjectAwardList, getSql } from '../../../lib/db';
+import { isLeaveMonth, leaveCountsByTeacher } from '../../../lib/teacher-leave';
+import { listLeave } from '../../../lib/teacher-leave-store';
 import { fetchRegisterByIds, fetchTeachersByIds } from '../../../lib/office';
 import { publicOrigin } from '../../../lib/doc-verify';
 import {
@@ -79,6 +81,9 @@ export async function POST(request) {
 
   const origin = publicOrigin(request);
   const ids = cleanIds(body?.ids);
+  if (kind !== 'sheet' && Array.isArray(body.ids) && !ids.length) {
+    return Response.json({ error: 'No records match the print selection.' }, { status: 400 });
+  }
 
   try {
     if (kind === 'sheet' || kind === 'cards') {
@@ -136,7 +141,12 @@ export async function POST(request) {
 
     const rows = await fetchTeachersByIds(ids);
     if (kind === 'teacher-sheet') {
-      const built = await buildTeacherRegisterPdf({ origin, rows });
+      const month = body.month;
+      if (month !== undefined && !isLeaveMonth(month)) {
+        return Response.json({ error: 'Choose a valid leave month.' }, { status: 400 });
+      }
+      const balances = month ? leaveCountsByTeacher(await listLeave(getSql(), month)) : null;
+      const built = await buildTeacherRegisterPdf({ origin, rows, month, balances });
       return pdfFileResponse(built.buffer, built.filename);
     }
     const built = await buildIdCardsPdf({ origin, rows, kind: 'id-teachers' });

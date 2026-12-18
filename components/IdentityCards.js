@@ -30,6 +30,7 @@ export default function IdentityCards({ register, teachers, onPrint }) {
         )}
         <button
           className="pri"
+          disabled={!(kind === 'students' ? students.length : staff.length)}
           onClick={() => onPrint(kind === 'students' ? 'id-students' : 'id-teachers', kind === 'students' ? students : staff)}
         >
           Print {kind === 'students' ? `${students.length} student` : `${staff.length} staff`} cards

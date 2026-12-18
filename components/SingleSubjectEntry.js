@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { TOTAL_MARK_PRESETS } from '../lib/results';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { subjectLimits } from '../lib/subjects';
 
 export default function SingleSubjectEntry({
   subject,
@@ -11,8 +11,7 @@ export default function SingleSubjectEntry({
   onSaveMark,
   max,
   passMark,
-  onTotalMarksChange,
-  totalMarksBusy = false,
+  passPct = 33,
   onPrintAwardList,
   teacherName = '',
   pdfBusy = false,
@@ -21,11 +20,6 @@ export default function SingleSubjectEntry({
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [warn, setWarn] = useState('');
-  const [customTotal, setCustomTotal] = useState(String(max));
-
-  useEffect(() => {
-    setCustomTotal(String(max));
-  }, [max]);
 
   useEffect(() => {
     if (classFilter !== 'all' && !allowedClasses.includes(classFilter)) {
@@ -50,6 +44,19 @@ export default function SingleSubjectEntry({
     return students.filter((s) => s.cls === classFilter);
   }, [students, classFilter]);
 
+  const limitsOf = useCallback(
+    (clsName) => subjectLimits(clsName, subject, { max, pass: passPct }),
+    [subject, max, passPct]
+  );
+
+  const activeLimits = useMemo(() => {
+    if (classFilter !== 'all') return limitsOf(classFilter);
+    const list = allowedClasses.map((c) => limitsOf(c));
+    const first = list[0] || { max, passMark, passPct };
+    const same = list.every((l) => l.max === first.max && l.passMark === first.passMark);
+    return same ? first : null;
+  }, [allowedClasses, classFilter, limitsOf, max, passMark, passPct]);
+
   const stats = useMemo(() => {
     let entered = 0;
     let pass = 0;
@@ -58,28 +65,28 @@ export default function SingleSubjectEntry({
       const v = getMark(s);
       if (v === '' || v === undefined) continue;
       entered += 1;
-      if (v === 'A' || Number(v) < passMark) fail += 1;
+      const lim = limitsOf(s.cls);
+      if (v === 'A' || Number(v) < lim.passMark) fail += 1;
       else pass += 1;
     }
     const rate = entered ? Math.round((pass / entered) * 100) : 0;
     return { total: classScoped.length, entered, pass, fail, rate };
-  }, [classScoped, getMark, passMark]);
+  }, [classScoped, getMark, limitsOf]);
 
   const visibleRows = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return classScoped.filter((s) => {
       const v = getMark(s);
       const isPending = v === '' || v === undefined;
-      const isBad = !isPending && (v === 'A' || Number(v) < passMark);
+      const lim = limitsOf(s.cls);
+      const isBad = !isPending && (v === 'A' || Number(v) < lim.passMark);
       if (statusFilter === 'pending' && !isPending) return false;
       if (statusFilter === 'fail' && !isBad) return false;
       if (statusFilter === 'pass' && (isPending || isBad)) return false;
       if (!needle) return true;
       return [s.cls, s.seat, s.name, s.father].join(' ').toLowerCase().includes(needle);
     });
-  }, [classScoped, getMark, passMark, q, statusFilter]);
-
-  const digitLimit = max >= 100 ? 2 : String(max).length;
+  }, [classScoped, getMark, limitsOf, q, statusFilter]);
 
   const focusRow = (idx) => {
     const el = document.querySelector(`[data-sub-r="${idx}"]`);
@@ -91,6 +98,8 @@ export default function SingleSubjectEntry({
   };
 
   const handleInput = (stu, raw, ri) => {
+    const { max: stuMax } = limitsOf(stu.cls);
+    const digitLimit = stuMax >= 100 ? 2 : String(stuMax).length;
     const t = raw.trim().toUpperCase();
     let v = '';
     let jump = false;
@@ -100,16 +109,16 @@ export default function SingleSubjectEntry({
     } else {
       const digits = t.replace(/\D/g, '');
       if (digits.length >= 2 && /^0+$/.test(digits)) {
-        v = String(max);
+        v = String(stuMax);
         jump = true;
       } else {
         v = digits.replace(/^0+(?=\d)/, '');
-        if (v !== '' && Number(v) > max) {
-          v = String(max);
+        if (v !== '' && Number(v) > stuMax) {
+          v = String(stuMax);
           jump = true;
-          setWarn(`Marks cannot be more than ${max}`);
+          setWarn(`${subject} (${stu.cls}) marks cannot be more than ${stuMax}`);
           setTimeout(() => setWarn(''), 2200);
-        } else if (v !== '' && (digits.length >= digitLimit || Number(v) * 10 > max)) {
+        } else if (v !== '' && (digits.length >= digitLimit || Number(v) * 10 > stuMax)) {
           jump = true;
         }
       }
@@ -127,14 +136,6 @@ export default function SingleSubjectEntry({
       e.preventDefault();
       focusRow(ri - 1);
     }
-  };
-
-  const applyTotal = (value) => {
-    if (!onTotalMarksChange) return;
-    const n = Math.min(100, Math.max(1, Math.floor(Number(value)) || 0));
-    if (!n) return;
-    setCustomTotal(String(n));
-    if (n !== max) onTotalMarksChange(n);
   };
 
   return (
@@ -166,54 +167,6 @@ export default function SingleSubjectEntry({
         </div>
       </div>
 
-      <div className="marks-config">
-        <div className="marks-config-main">
-          <div>
-            <span className="marks-config-label">Total marks</span>
-            <div className="pills" style={{ marginBottom: 0 }}>
-              {TOTAL_MARK_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={'pill ' + (max === preset ? 'on' : '')}
-                  disabled={!onTotalMarksChange || totalMarksBusy}
-                  onClick={() => applyTotal(preset)}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-          </div>
-          <label className="marks-config-custom">
-            <span className="marks-config-label">Custom (1–100)</span>
-            <input
-              type="number"
-              min={1}
-              max={100}
-              value={customTotal}
-              disabled={!onTotalMarksChange || totalMarksBusy}
-              onChange={(e) => setCustomTotal(e.target.value)}
-              onBlur={() => applyTotal(customTotal)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  applyTotal(customTotal);
-                }
-              }}
-            />
-          </label>
-          <div className="marks-config-pass">
-            <span className="marks-config-label">Passing marks</span>
-            <b>{passMark}</b>
-            <small>Always 33% of total ({max})</small>
-          </div>
-        </div>
-        <p className="marks-config-hint">
-          Select the paper total for <b>{subject}</b>. Obtained marks are judged against a fixed
-          pass of <b>33%</b> — currently <b>{passMark}/{max}</b>.
-        </p>
-      </div>
-
       {allowedClasses.length > 1 && (
         <div className="pills">
           <button
@@ -241,7 +194,7 @@ export default function SingleSubjectEntry({
 
       <div className="row">
         <input
-          placeholder="Search GR / seat no, student, father…"
+          placeholder="Search seat no, student, father…"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ minWidth: 230 }}
@@ -255,7 +208,7 @@ export default function SingleSubjectEntry({
         {onPrintAwardList && (
           <button
             type="button"
-            disabled={pdfBusy}
+            disabled={pdfBusy || !visibleRows.length}
             onClick={() =>
               onPrintAwardList(visibleRows, {
                 subject,
@@ -270,9 +223,13 @@ export default function SingleSubjectEntry({
       </div>
 
       <div className="note">
-        Students listed by <b>GR / seat ascending</b> · Marks <b>0 – {max}</b> · Pass:{' '}
-        <b>{passMark}</b> (33%) · <b>2 digits auto-jump</b> · <kbd>00</kbd> = {max} · <kbd>A</kbd> =
-        absent · ↑ ↓ move
+        <b>{subject}</b>{' '}
+        {activeLimits ? (
+          <>marks <b>0 – {activeLimits.max}</b> · Pass mark: <b>{activeLimits.passMark}</b></>
+        ) : (
+          <>marks <b>0 – {max}</b> (Pass <b>{passMark}</b>) · <b>Class IX/X: 0 – 75</b> (Pass <b>17</b>)</>
+        )}
+        {' '}· <b>2 digits auto-jump</b> to next student across classes · <kbd>00</kbd> = full marks · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
         {warn && <span className="warn">⚠ {warn}</span>}
       </div>
 
@@ -282,10 +239,10 @@ export default function SingleSubjectEntry({
             <tr>
               <th className="c">#</th>
               <th>Class</th>
-              <th>GR / Seat</th>
+              <th>Seat No.</th>
               <th>Name of student</th>
               <th>Father&apos;s name</th>
-              <th className="c">{subject} / {max}</th>
+              <th className="c">{subject}{activeLimits ? ` / ${activeLimits.max}` : ''}</th>
               <th className="c">Status</th>
             </tr>
           </thead>
@@ -298,12 +255,13 @@ export default function SingleSubjectEntry({
               visibleRows.map((stu, ri) => {
                 const v = getMark(stu) ?? '';
                 const pending = v === '';
-                const bad = !pending && (v === 'A' || Number(v) < passMark);
+                const lim = limitsOf(stu.cls);
+                const bad = !pending && (v === 'A' || Number(v) < lim.passMark);
                 return (
                   <tr key={stu.id} className={bad ? 'rf' : ''}>
                     <td className="c">{ri + 1}</td>
                     <td><b>{stu.cls}</b></td>
-                    <td><b>{stu.seat || '—'}</b></td>
+                    <td>{stu.seat}</td>
                     <td className="nm">{stu.name}</td>
                     <td>{stu.father}</td>
                     <td className="c">
@@ -313,6 +271,7 @@ export default function SingleSubjectEntry({
                         value={v}
                         inputMode="numeric"
                         maxLength={3}
+                        placeholder={`/${lim.max}`}
                         onChange={(e) => handleInput(stu, e.target.value, ri)}
                         onKeyDown={(e) => handleKeyDown(e, ri)}
                         onFocus={(e) => e.target.select()}

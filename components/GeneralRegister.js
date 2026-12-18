@@ -203,8 +203,8 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
         <button onClick={normalizeSequence}>Block letters + sequence S.No</button>
         <button onClick={exportCsv}>Export CSV</button>
         <label className="file-btn">Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
-        <button onClick={() => onPrint('gr-sheet', filtered)}>Print register</button>
-        <button onClick={() => onPrint('id-students', filtered)}>Print student cards</button>
+        <button disabled={!filtered.length} onClick={() => onPrint('gr-sheet', filtered)}>Print register</button>
+        <button disabled={!filtered.length} onClick={() => onPrint('id-students', filtered)}>Print student cards</button>
       </div>
       <div className="scroll" style={{ maxHeight: '62vh' }}>
         <table className="grid gr-table">

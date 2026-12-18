@@ -14,15 +14,15 @@
 .brand b{display:block;font-size:15px}.brand small{opacity:.7;font-size:12px}
 .side-sec{font-size:11px;text-transform:uppercase;letter-spacing:.8px;opacity:.55;margin:18px 8px 6px}
 .menu{display:flex;flex-direction:column;gap:2px}
-.menu button,.cls button{background:none;border:0;color:#dfe6f5;text-align:left;border-radius:8px}
+.side .menu button,.side .cls button{background:none;border:0;color:#dfe6f5;text-align:left;border-radius:8px}
 .menu button{display:flex;gap:10px;align-items:center;padding:9px 10px;font-weight:600}
-.menu button:hover,.cls button:hover{background:rgba(255,255,255,.08)}
-.menu button.on{background:#fff;color:#0b2447;box-shadow:0 3px 10px rgba(0,0,0,.2)}
+.side .menu button:hover,.side .cls button:hover{background:rgba(255,255,255,.08)}
+.side .menu button.on{background:#fff;color:#0b2447;box-shadow:0 3px 10px rgba(0,0,0,.2)}
 .ic{width:20px;text-align:center}
 .cls{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .cls button{padding:7px 9px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
 .cls button i{font-style:normal;font-size:11px;opacity:.6}
-.cls button.on{background:#576cbc;color:#fff}.cls button.on i{opacity:.9}
+.side .cls button.on{background:#576cbc;color:#fff}.cls button.on i{opacity:.9}
 .side-foot{margin-top:auto;padding:14px 8px 0;font-size:11.5px;opacity:.6;border-top:1px solid rgba(255,255,255,.12)}
 .main{flex:1;min-width:0}
 .burger{display:none;font-size:18px;padding:4px 10px}
@@ -117,7 +117,7 @@ kbd{background:#e9edf6;border:1px solid #cdd5e6;border-radius:4px;padding:0 5px;
 .gate-card .hint{font-size:12px;color:#8a93a8}
 .gate-legal{font-size:11.5px;color:#8a93a8;line-height:1.45}
 .site-link{display:block;margin-top:14px;color:#19376d;font-weight:700;text-decoration:none}
-.lock-btn{margin-top:10px;width:100%;background:rgba(255,255,255,.08);color:#fff;border-color:rgba(255,255,255,.2)}
+.side .lock-btn{margin-top:10px;width:100%;background:rgba(255,255,255,.08);color:#fff;border-color:rgba(255,255,255,.2)}
 .file-btn{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border:1px solid #b9c2d6;background:#fff;border-radius:8px;cursor:pointer;font-weight:600}
 .file-btn input{display:none}
 .gr-table{min-width:1600px}
