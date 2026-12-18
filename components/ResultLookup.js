@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { CLASSES } from '../lib/subjects';
+import { downloadPdf } from '../lib/download-pdf';
 
 export default function ResultLookup() {
   const [cls, setCls] = useState('X-A');
@@ -8,6 +9,7 @@ export default function ResultLookup() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   const search = async (e) => {
     e.preventDefault();
@@ -29,6 +31,22 @@ export default function ResultLookup() {
   const r = data?.result;
   const badge = !r ? '' : r.result === 'PASS' ? 'pass' : r.result === 'FAIL' ? 'fail' : 'inc';
   const label = !r ? '' : r.result === 'INCOMPLETE' ? 'PENDING' : r.result;
+
+  const downloadResultPdf = async () => {
+    if (!r || pdfBusy) return;
+    setPdfBusy(true);
+    try {
+      await downloadPdf({
+        url: `/api/result/pdf?class=${encodeURIComponent(r.cls)}&seat=${encodeURIComponent(r.seat || '')}`,
+        method: 'GET',
+        fallbackName: `gbhs-result-card-${r.cls}-${r.seat || 'student'}.pdf`,
+      });
+    } catch (err) {
+      setError(err.message || 'Could not download the result card PDF.');
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   return (
     <div>
@@ -86,7 +104,9 @@ export default function ResultLookup() {
             <div><span>Failed in</span><b>{r.fails.length ? r.fails.join(', ') : '—'}</b></div>
           </div>
           <p className="no-print" style={{ marginTop: 16 }}>
-            <button className="btn btn-line" type="button" onClick={() => window.print()}>Print / save as PDF</button>
+            <button className="btn btn-line" type="button" disabled={pdfBusy} onClick={downloadResultPdf}>
+              {pdfBusy ? 'Preparing PDF…' : 'Download result card (PDF)'}
+            </button>
           </p>
         </article>
       )}

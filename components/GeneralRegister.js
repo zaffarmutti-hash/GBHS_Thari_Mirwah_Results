@@ -14,6 +14,7 @@ import {
   rowFromCsv,
 } from '../lib/office-fields';
 import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
+import { compareGrNo } from '../lib/results';
 
 const PAGE = 40;
 
@@ -36,27 +37,29 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return rows.filter((r) => {
-      if (klass !== 'all' && r.student_class !== klass) return false;
-      if (sec !== 'all' && r.class_section !== sec) return false;
-      if (status !== 'all' && (r.status || 'Active') !== status) return false;
-      if (!needle) return true;
-      return [
-        r.id,
-        r.gr_no,
-        r.student_name,
-        r.father_name,
-        r.cnic_bform,
-        r.guardian_cnic,
-        r.contact_number,
-        r.caste,
-        r.address,
-        r.sr_no,
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(needle);
-    });
+    return rows
+      .filter((r) => {
+        if (klass !== 'all' && r.student_class !== klass) return false;
+        if (sec !== 'all' && r.class_section !== sec) return false;
+        if (status !== 'all' && (r.status || 'Active') !== status) return false;
+        if (!needle) return true;
+        return [
+          r.id,
+          r.gr_no,
+          r.student_name,
+          r.father_name,
+          r.cnic_bform,
+          r.guardian_cnic,
+          r.contact_number,
+          r.caste,
+          r.address,
+          r.sr_no,
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(needle);
+      })
+      .sort((a, b) => compareGrNo(a.gr_no, b.gr_no) || (Number(a.sr_no) || 0) - (Number(b.sr_no) || 0));
   }, [rows, q, klass, sec, status]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
@@ -123,13 +126,10 @@ export default function GeneralRegister({ rows, setRows, queue, scheduleFlush, o
   };
 
   const normalizeSequence = () => {
-    if (!confirm('Convert all student and father names to block letters and sequence S.No from 1? Existing GR numbers will not change.')) return;
+    if (!confirm('Convert all student and father names to block letters, sort by GR No ascending, and resequence S.No from 1? Existing GR numbers will not change.')) return;
     const next = rows
       .map(normalizeGrRow)
-      .sort((a, b) =>
-        (Number(a.sr_no) || 0) - (Number(b.sr_no) || 0) ||
-        String(a.gr_no || '').localeCompare(String(b.gr_no || ''), undefined, { numeric: true })
-      )
+      .sort((a, b) => compareGrNo(a.gr_no, b.gr_no) || (Number(a.sr_no) || 0) - (Number(b.sr_no) || 0))
       .map((r, i) => ({ ...r, sr_no: i + 1 }));
     setRows(next);
     queue.current.deleteRegister.clear();

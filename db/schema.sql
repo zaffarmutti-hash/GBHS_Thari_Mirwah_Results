@@ -125,3 +125,9 @@ CREATE TABLE IF NOT EXISTS subject_teacher_pins (
 
 CREATE INDEX IF NOT EXISTS idx_subject_pins_subject
   ON subject_teacher_pins (subject, active);
+
+CREATE TABLE IF NOT EXISTS subject_settings (
+  subject TEXT PRIMARY KEY,
+  max_marks SMALLINT NOT NULL DEFAULT 100,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

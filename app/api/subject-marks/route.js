@@ -5,8 +5,10 @@ import {
   fetchSubjectDeskData,
   getActiveSubjectSession,
   saveSubjectTeacherMarks,
+  saveSubjectTeacherMax,
   verifySubjectTeacherPin,
 } from '../../../lib/subject-auth';
+import { PASS_PCT, passMarkOf } from '../../../lib/results';
 
 export const dynamic = 'force-dynamic';
 
@@ -121,8 +123,22 @@ export async function PATCH(request) {
       );
     }
     const body = await request.json();
-    await saveSubjectTeacherMarks(teacher, body?.upsertMarks || []);
-    return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
+    let max = null;
+    if (body?.maxMarks !== undefined && body?.maxMarks !== null && body?.maxMarks !== '') {
+      max = await saveSubjectTeacherMax(teacher, body.maxMarks);
+    }
+    if (Array.isArray(body?.upsertMarks) && body.upsertMarks.length) {
+      await saveSubjectTeacherMarks(teacher, body.upsertMarks);
+    }
+    return Response.json(
+      {
+        ok: true,
+        ...(max != null
+          ? { max, pass: PASS_PCT, passMark: passMarkOf(max) }
+          : {}),
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (err) {
     return errorResponse('Could not save subject marks', err);
   }

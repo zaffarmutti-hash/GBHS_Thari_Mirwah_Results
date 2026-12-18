@@ -72,7 +72,7 @@ export default function StaffGate({
             {mustChange
               ? 'First sign-in requires changing the temporary PIN. Set a new Portal PIN or password (at least 6 characters) before continuing to school records.'
               : isSubject
-                ? 'Select your subject (e.g. Urdu) and enter your Subject Teacher PIN to enter marks for all students taking your subject.'
+                ? 'Select your subject and enter your Subject Teacher PIN. You can set the paper total; passing is always 33% of that total. Students appear in GR / seat ascending order.'
                 : 'General Register, teachers’ service records, identity cards, and examination office. Authorised school staff only.'}
           </p>
           {checking ? (

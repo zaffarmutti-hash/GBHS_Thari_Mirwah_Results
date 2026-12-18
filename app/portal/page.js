@@ -5,6 +5,12 @@ import seed from '../../lib/seed';
 import { ALL_SUBJECTS, CLASSES, classesForSubject, subjectsFor, gradeOf } from '../../lib/subjects';
 import { SCHOOL } from '../../lib/school';
 import { downloadCsv, parseCsv, toCsv } from '../../lib/csv';
+import {
+  PASS_PCT,
+  clampTotalMarks,
+  compareGrNo,
+  passMarkOf,
+} from '../../lib/results';
 import StaffGate from '../../components/StaffGate';
 import GeneralRegister from '../../components/GeneralRegister';
 import TeacherRecords from '../../components/TeacherRecords';
@@ -16,7 +22,12 @@ import { downloadPdf } from '../../lib/download-pdf';
 
 const KEY = 'gbhs-result-v1';
 const MIGRATED_KEY = 'gbhs-neon-migrated-v1';
-const DEF_CFG = { school: 'Government Boys High School, Thari Mirwah', exam: 'Mid Term Examination 2026-27', max: 100, pass: 33 };
+const DEF_CFG = {
+  school: 'Government Boys High School, Thari Mirwah',
+  exam: 'Mid Term Examination 2026-27',
+  max: 100,
+  pass: PASS_PCT,
+};
 const initDb = () => ({
   students: Object.fromEntries(Object.entries(seed).map(([c, l]) => [c, l.map((s, i) => ({ id: `${c}-${i}`, seat: s.seat, name: s.name, father: '' }))])),
   marks: {},
@@ -38,6 +49,7 @@ const emptyQueue = () => ({
   deleteStudents: new Set(),
   clearClassMarks: new Set(),
   upsertMarks: new Map(),
+  subjectMax: null,
 });
 
 const remarkOf = (r) =>
@@ -102,6 +114,7 @@ export default function Page() {
   const [inquiries, setInquiries] = useState([]);
   const [register, setRegister] = useState([]);
   const [teachers, setTeachers] = useState([]);
+  const [subjectMaxMap, setSubjectMaxMap] = useState({});
 
   const queueRef = useRef(emptyQueue());
   const officeRef = useRef(emptyOffice());
@@ -122,13 +135,15 @@ export default function Page() {
       upsertStudents: Array.from(q.upsertStudents.values()),
       clearClassMarks: Array.from(q.clearClassMarks),
       upsertMarks: Array.from(q.upsertMarks.values()),
+      subjectMax: q.subjectMax,
     };
     const hasWork =
       payload.cfg ||
       payload.deleteStudents.length > 0 ||
       payload.upsertStudents.length > 0 ||
       payload.clearClassMarks.length > 0 ||
-      payload.upsertMarks.length > 0;
+      payload.upsertMarks.length > 0 ||
+      !!payload.subjectMax;
 
     if (!hasWork) return;
     if (inflightRef.current && !keepalive) {
@@ -161,7 +176,8 @@ export default function Page() {
         next.deleteStudents.size > 0 ||
         next.upsertStudents.size > 0 ||
         next.clearClassMarks.size > 0 ||
-        next.upsertMarks.size > 0;
+        next.upsertMarks.size > 0 ||
+        !!next.subjectMax;
       if (morePending) {
         timerRef.current = setTimeout(() => flushNow(false), 150);
       } else {
@@ -172,6 +188,7 @@ export default function Page() {
       // Restore unsent changes unless superseded by newer edits
       const cur = queueRef.current;
       if (payload.cfg && !cur.cfg) cur.cfg = payload.cfg;
+      if (payload.subjectMax && !cur.subjectMax) cur.subjectMax = payload.subjectMax;
       payload.deleteStudents.forEach((id) => {
         if (!cur.upsertStudents.has(id)) cur.deleteStudents.add(id);
       });
@@ -387,7 +404,8 @@ export default function Page() {
             const saved = await putRes.json();
             if (!cancelled) {
               setDb(saved.db);
-              setCfg({ ...DEF_CFG, ...saved.cfg });
+              setCfg({ ...DEF_CFG, ...saved.cfg, pass: PASS_PCT });
+              if (saved.subjectMaxMap) setSubjectMaxMap(saved.subjectMaxMap);
               localStorage.setItem(MIGRATED_KEY, '1');
               setSync('synced');
             }
@@ -396,7 +414,8 @@ export default function Page() {
           }
         } else {
           setDb(remote.db);
-          setCfg({ ...DEF_CFG, ...remote.cfg });
+          setCfg({ ...DEF_CFG, ...remote.cfg, pass: PASS_PCT });
+          if (remote.subjectMaxMap) setSubjectMaxMap(remote.subjectMaxMap);
           localStorage.setItem(MIGRATED_KEY, '1');
           setSync('synced');
         }
@@ -435,10 +454,21 @@ export default function Page() {
   }, [db, cfg, ready]);
 
   const subs = subjectsFor(cls);
-  const list = db.students[cls] || [];
+  const list = useMemo(
+    () => [...(db.students[cls] || [])].sort((a, b) => compareGrNo(a.seat, b.seat)),
+    [db.students, cls]
+  );
   const marks = db.marks[cls] || {};
-  const max = Math.min(100, Math.max(1, Math.floor(Number(cfg.max)) || 100)); // never above 100
-  const passMark = Math.ceil((max * (Number(cfg.pass) || 33)) / 100);
+  const max = clampTotalMarks(cfg.max);
+  const passMark = passMarkOf(max);
+  const subjectMaxFor = useCallback(
+    (sub) => clampTotalMarks(subjectMaxMap[sub] ?? max),
+    [subjectMaxMap, max]
+  );
+  const subjectPassFor = useCallback(
+    (sub) => passMarkOf(subjectMaxFor(sub)),
+    [subjectMaxFor]
+  );
 
   const upd = (id, k, v) => {
     setDb((d) => {
@@ -493,15 +523,15 @@ export default function Page() {
   // next student in the same subject; at the last student continue with the next subject (top)
   const gotoNext = (r, c) => { if (!focusCell(r + 1, c)) focusCell(0, c + 1); };
 
-  // Auto-jump rules (max marks 100):
+  // Auto-jump rules:
   //   - two digits typed (e.g. 85)                 -> saved, jumps to next student
   //   - 'A' (absent)                               -> jumps
-  //   - '00' (or 000)                              -> full marks (100), jumps
+  //   - '00' (or 000)                              -> full marks for that paper, jumps
   //   - a single digit that cannot grow any more   -> jumps (e.g. max 50 and you type 6)
   //   - one-digit marks (0-9)                      -> press Enter / Tab / ArrowDown
-  // Typing three digits (100) still works, it is simply never required.
-  const digitLimit = max >= 100 ? 2 : String(max).length;
   const setMark = (id, sub, raw, r, c) => {
+    const paperMax = subjectMaxFor(sub);
+    const digitLimit = paperMax >= 100 ? 2 : String(paperMax).length;
     const t = raw.trim().toUpperCase();
     let v = '';
     let jump = false;
@@ -511,16 +541,16 @@ export default function Page() {
     } else {
       const digits = t.replace(/\D/g, '');
       if (digits.length >= 2 && /^0+$/.test(digits)) {
-        v = String(max); // 00 => full marks
+        v = String(paperMax); // 00 => full marks
         jump = true;
       } else {
         v = digits.replace(/^0+(?=\d)/, '');
-        if (v !== '' && Number(v) > max) {
-          v = String(max);
+        if (v !== '' && Number(v) > paperMax) {
+          v = String(paperMax);
           jump = true;
-          setWarn(`Marks cannot be more than ${max}`);
+          setWarn(`Marks cannot be more than ${paperMax}`);
           setTimeout(() => setWarn(''), 2200);
-        } else if (v !== '' && (digits.length >= digitLimit || Number(v) * 10 > max)) {
+        } else if (v !== '' && (digits.length >= digitLimit || Number(v) * 10 > paperMax)) {
           jump = true;
         }
       }
@@ -533,12 +563,23 @@ export default function Page() {
 
   const updateCfg = (patch) => {
     setCfg((prev) => {
-      const next = { ...prev, ...patch };
+      const next = { ...prev, ...patch, pass: PASS_PCT };
+      if (patch.max !== undefined) next.max = clampTotalMarks(patch.max);
       queueRef.current.cfg = next;
       return next;
     });
     scheduleFlush(400);
   };
+
+  const updateSubjectTotal = useCallback(
+    (subject, nextMax) => {
+      const clean = clampTotalMarks(nextMax);
+      setSubjectMaxMap((prev) => ({ ...prev, [subject]: clean }));
+      queueRef.current.subjectMax = { subject, max: clean };
+      scheduleFlush(200);
+    },
+    [scheduleFlush]
+  );
 
   const nav = (e, r, c) => {
     if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); gotoNext(r, c); }
@@ -548,24 +589,41 @@ export default function Page() {
   const results = useMemo(() => {
     const rows = list.map((s) => {
       const m = marks[s.id] || {};
-      let total = 0, entered = 0, fails = [];
+      let total = 0;
+      let entered = 0;
+      let maxTotal = 0;
+      const fails = [];
       subs.forEach((sub) => {
+        const subMax = subjectMaxFor(sub);
+        const subPass = passMarkOf(subMax);
+        maxTotal += subMax;
         const v = m[sub];
         if (v === undefined || v === '') return;
         entered++;
         const n = v === 'A' ? 0 : Number(v);
         total += n;
-        if (n < passMark) fails.push(sub);
+        if (n < subPass) fails.push(sub);
       });
       const complete = entered === subs.length;
-      const pct = (total / (subs.length * max)) * 100;
+      const pct = maxTotal ? (total / maxTotal) * 100 : 0;
       const result = !complete ? 'INCOMPLETE' : fails.length ? 'FAIL' : 'PASS';
-      return { ...s, m, total, pct, grade: complete ? (fails.length ? 'F' : gradeOf(pct)) : '-', fails, result };
+      return {
+        ...s,
+        m,
+        total,
+        maxTotal,
+        pct,
+        grade: complete ? (fails.length ? 'F' : gradeOf(pct)) : '-',
+        fails,
+        result,
+      };
     });
     const ranked = rows.filter((r) => r.result === 'PASS').sort((a, b) => b.total - a.total);
-    ranked.forEach((r, i) => { r.rank = i > 0 && ranked[i - 1].total === r.total ? ranked[i - 1].rank : i + 1; });
+    ranked.forEach((r, i) => {
+      r.rank = i > 0 && ranked[i - 1].total === r.total ? ranked[i - 1].rank : i + 1;
+    });
     return rows;
-  }, [list, marks, subs, max, passMark]);
+  }, [list, marks, subs, subjectMaxFor]);
 
   const downloadDoc = async (kind, rows, meta = {}) => {
     setPdfBusy(kind);
@@ -842,8 +900,15 @@ export default function Page() {
         out.push({ ...s, cls: c });
       }
     }
-    return out;
+    return out.sort(
+      (a, b) =>
+        singleSubClasses.indexOf(a.cls) - singleSubClasses.indexOf(b.cls) ||
+        compareGrNo(a.seat, b.seat)
+    );
   }, [db.students, markSub, singleSubClasses]);
+
+  const singleSubMax = markSub === 'all' ? max : subjectMaxFor(markSub);
+  const singleSubPass = passMarkOf(singleSubMax);
 
   const getSingleSubMark = useCallback(
     (stu) => (db.marks[stu.cls]?.[stu.id]?.[markSub]) ?? '',
@@ -977,7 +1042,8 @@ export default function Page() {
                     q.deleteStudents.size > 0 ||
                     q.upsertStudents.size > 0 ||
                     q.clearClassMarks.size > 0 ||
-                    q.upsertMarks.size > 0;
+                    q.upsertMarks.size > 0 ||
+                    !!q.subjectMax;
                   const oq = officeRef.current;
                   const hasOfficePending =
                     oq.deleteRegister.size > 0 ||
@@ -1005,7 +1071,8 @@ export default function Page() {
                       }
                       const [remote, officeData] = await Promise.all([r.json(), or.json()]);
                       setDb(remote.db);
-                      setCfg({ ...DEF_CFG, ...remote.cfg });
+                      setCfg({ ...DEF_CFG, ...remote.cfg, pass: PASS_PCT });
+                      if (remote.subjectMaxMap) setSubjectMaxMap(remote.subjectMaxMap);
                       if (Array.isArray(officeData.register)) setRegister(officeData.register);
                       if (Array.isArray(officeData.teachers)) setTeachers(officeData.teachers);
                       setSyncMsg('');
@@ -1070,8 +1137,9 @@ export default function Page() {
           {tab === 'students' && (
             <>
               <div className="row"><button className="pri" onClick={addStu}>+ Add student</button></div>
+              <div className="note">Roster is shown in <b>GR / seat ascending</b> order.</div>
               <div className="scroll"><table>
-                <thead><tr><th>#</th><th>Seat No.</th><th>Name of student</th><th>Father's name</th><th></th></tr></thead>
+                <thead><tr><th>#</th><th>GR / Seat No.</th><th>Name of student</th><th>Father's name</th><th></th></tr></thead>
                 <tbody>{list.map((s, i) => (
                   <tr key={s.id}>
                     <td className="c">{i + 1}</td>
@@ -1120,22 +1188,45 @@ export default function Page() {
                   students={singleSubStudents}
                   getMark={getSingleSubMark}
                   onSaveMark={saveSingleSubMark}
-                  max={max}
-                  passMark={passMark}
+                  max={singleSubMax}
+                  passMark={singleSubPass}
+                  onTotalMarksChange={(n) => updateSubjectTotal(markSub, n)}
                   onPrintAwardList={(rows, meta) => downloadDoc('subject-sheet', rows, meta)}
                 />
               ) : (
                 <>
-                  <div className="note">Marks <b>0 – {max}</b> · Pass mark: <b>{passMark}</b> · <b>2 digits auto-jump</b> to next student · <kbd>00</kbd> = {max} (full marks) · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
-                    {warn && <span className="warn">⚠ {warn}</span>}</div>
+                  <div className="note">
+                    Students by <b>GR / seat ascending</b> · Default total <b>{max}</b> · Pass always{' '}
+                    <b>{PASS_PCT}%</b> of each subject&apos;s total · <kbd>00</kbd> = full marks ·{' '}
+                    <kbd>A</kbd> = absent · ↑ ↓ move
+                    {warn && <span className="warn">⚠ {warn}</span>}
+                  </div>
                   <div className="scroll" style={{ maxHeight: '66vh' }}><table className="grid">
-                    <thead><tr><th>#</th><th>Seat</th><th>Student</th>{subs.map((s) => <th key={s} className="c">{s}</th>)}<th className="c">Total</th><th className="c">%</th><th className="c">Grade</th><th className="c">Result</th></tr></thead>
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>GR / Seat</th>
+                        <th>Student</th>
+                        {subs.map((s) => (
+                          <th key={s} className="c">
+                            {s}
+                            <div style={{ fontWeight: 500, textTransform: 'none', letterSpacing: 0, fontSize: 10 }}>
+                              /{subjectMaxFor(s)} · pass {subjectPassFor(s)}
+                            </div>
+                          </th>
+                        ))}
+                        <th className="c">Total</th>
+                        <th className="c">%</th>
+                        <th className="c">Grade</th>
+                        <th className="c">Result</th>
+                      </tr>
+                    </thead>
                     <tbody>{results.map((r, ri) => (
                       <tr key={r.id} className={r.result === 'FAIL' ? 'rf' : ''}>
-                        <td className="c">{ri + 1}</td><td>{r.seat}</td><td className="nm">{r.name}</td>
+                        <td className="c">{ri + 1}</td><td><b>{r.seat}</b></td><td className="nm">{r.name}</td>
                         {subs.map((sub, ci) => {
                           const v = r.m[sub] ?? '';
-                          const bad = v === 'A' || (v !== '' && Number(v) < passMark);
+                          const bad = v === 'A' || (v !== '' && Number(v) < subjectPassFor(sub));
                           return (<td key={sub} className="c"><input className={'m ' + (v === '' ? '' : bad ? 'bad' : 'ok')} data-r={ri} data-c={ci} value={v} inputMode="numeric" maxLength={3}
                             onChange={(e) => setMark(r.id, sub, e.target.value, ri, ci)} onKeyDown={(e) => nav(e, ri, ci)} onFocus={(e) => e.target.select()} /></td>);
                         })}
@@ -1152,12 +1243,29 @@ export default function Page() {
 
           {tab === 'results' && (
             <div className="scroll"><table className="grid">
-              <thead><tr><th>#</th><th>Seat</th><th>Student</th><th className="c">Total / {subs.length * max}</th><th className="c">%</th><th className="c">Grade</th><th className="c">Position</th><th className="c">Result</th><th>Failed in</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>GR / Seat</th>
+                  <th>Student</th>
+                  <th className="c">Total</th>
+                  <th className="c">%</th>
+                  <th className="c">Grade</th>
+                  <th className="c">Position</th>
+                  <th className="c">Result</th>
+                  <th>Failed in</th>
+                </tr>
+              </thead>
               <tbody>{results.map((r, i) => (
                 <tr key={r.id} className={r.result === 'FAIL' ? 'rf' : ''}>
-                  <td className="c">{i + 1}</td><td>{r.seat}</td><td className="nm">{r.name}</td><td className="c"><b>{r.total}</b></td>
-                  <td className="c">{r.result === 'INCOMPLETE' ? '–' : r.pct.toFixed(1)}</td><td className="c"><b>{r.grade}</b></td>
-                  <td className="c">{r.rank ? <>{medal(r.rank)} {r.rank}</> : '–'}</td><td className="c"><Chip r={r} /></td>
+                  <td className="c">{i + 1}</td>
+                  <td><b>{r.seat}</b></td>
+                  <td className="nm">{r.name}</td>
+                  <td className="c"><b>{r.total}</b><i style={{ color: '#8a93a8', fontStyle: 'normal' }}> / {r.maxTotal}</i></td>
+                  <td className="c">{r.result === 'INCOMPLETE' ? '–' : r.pct.toFixed(1)}</td>
+                  <td className="c"><b>{r.grade}</b></td>
+                  <td className="c">{r.rank ? <>{medal(r.rank)} {r.rank}</> : '–'}</td>
+                  <td className="c"><Chip r={r} /></td>
                   <td>{r.fails.map((f) => <span key={f} className="tag">{f}</span>)}</td>
                 </tr>))}</tbody>
             </table></div>
@@ -1207,8 +1315,21 @@ export default function Page() {
                 <b style={{ fontSize: 15, color: '#0b2447' }}>Examination &amp; backup settings</b>
                 <label>School name <input style={{ width: '100%' }} value={cfg.school} onChange={(e) => updateCfg({ school: e.target.value })} /></label>
                 <label>Examination title <input style={{ width: '100%' }} value={cfg.exam} onChange={(e) => updateCfg({ exam: e.target.value })} /></label>
-                <label>Maximum marks per subject (up to 100) <input type="number" min="1" max="100" value={cfg.max} onChange={(e) => updateCfg({ max: e.target.value })} /></label>
-                <label>Pass percentage per subject <input type="number" min="1" max="100" value={cfg.pass} onChange={(e) => updateCfg({ pass: e.target.value })} /></label>
+                <label>
+                  Default total marks per subject (up to 100)
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={cfg.max}
+                    onChange={(e) => updateCfg({ max: e.target.value })}
+                  />
+                </label>
+                <div className="note" style={{ marginTop: 4 }}>
+                  Passing is always <b>{PASS_PCT}%</b> of each paper&apos;s total
+                  (default pass mark <b>{passMarkOf(cfg.max)}</b> of {clampTotalMarks(cfg.max)}).
+                  Subject teachers may set a different total for their own subject; pass stays at 33%.
+                </div>
                 <div className="row" style={{ marginBottom: 0 }}>
                   <button onClick={exportJson}>Download exam backup (JSON)</button>
                   <label className="file-btn">Restore JSON<input type="file" accept="application/json" onChange={importJson} /></label>

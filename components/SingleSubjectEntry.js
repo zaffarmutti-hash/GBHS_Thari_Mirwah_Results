@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { TOTAL_MARK_PRESETS } from '../lib/results';
 
 export default function SingleSubjectEntry({
   subject,
@@ -10,6 +11,8 @@ export default function SingleSubjectEntry({
   onSaveMark,
   max,
   passMark,
+  onTotalMarksChange,
+  totalMarksBusy = false,
   onPrintAwardList,
   teacherName = '',
   pdfBusy = false,
@@ -18,6 +21,11 @@ export default function SingleSubjectEntry({
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [warn, setWarn] = useState('');
+  const [customTotal, setCustomTotal] = useState(String(max));
+
+  useEffect(() => {
+    setCustomTotal(String(max));
+  }, [max]);
 
   useEffect(() => {
     if (classFilter !== 'all' && !allowedClasses.includes(classFilter)) {
@@ -121,6 +129,14 @@ export default function SingleSubjectEntry({
     }
   };
 
+  const applyTotal = (value) => {
+    if (!onTotalMarksChange) return;
+    const n = Math.min(100, Math.max(1, Math.floor(Number(value)) || 0));
+    if (!n) return;
+    setCustomTotal(String(n));
+    if (n !== max) onTotalMarksChange(n);
+  };
+
   return (
     <>
       <div className="tiles">
@@ -150,6 +166,54 @@ export default function SingleSubjectEntry({
         </div>
       </div>
 
+      <div className="marks-config">
+        <div className="marks-config-main">
+          <div>
+            <span className="marks-config-label">Total marks</span>
+            <div className="pills" style={{ marginBottom: 0 }}>
+              {TOTAL_MARK_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={'pill ' + (max === preset ? 'on' : '')}
+                  disabled={!onTotalMarksChange || totalMarksBusy}
+                  onClick={() => applyTotal(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="marks-config-custom">
+            <span className="marks-config-label">Custom (1–100)</span>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={customTotal}
+              disabled={!onTotalMarksChange || totalMarksBusy}
+              onChange={(e) => setCustomTotal(e.target.value)}
+              onBlur={() => applyTotal(customTotal)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyTotal(customTotal);
+                }
+              }}
+            />
+          </label>
+          <div className="marks-config-pass">
+            <span className="marks-config-label">Passing marks</span>
+            <b>{passMark}</b>
+            <small>Always 33% of total ({max})</small>
+          </div>
+        </div>
+        <p className="marks-config-hint">
+          Select the paper total for <b>{subject}</b>. Obtained marks are judged against a fixed
+          pass of <b>33%</b> — currently <b>{passMark}/{max}</b>.
+        </p>
+      </div>
+
       {allowedClasses.length > 1 && (
         <div className="pills">
           <button
@@ -177,7 +241,7 @@ export default function SingleSubjectEntry({
 
       <div className="row">
         <input
-          placeholder="Search seat no, student, father…"
+          placeholder="Search GR / seat no, student, father…"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ minWidth: 230 }}
@@ -206,7 +270,9 @@ export default function SingleSubjectEntry({
       </div>
 
       <div className="note">
-        <b>{subject}</b> marks <b>0 – {max}</b> · Pass mark: <b>{passMark}</b> · <b>2 digits auto-jump</b> to next student across classes · <kbd>00</kbd> = {max} (full marks) · <kbd>A</kbd> = absent · single digit (0-9): press <kbd>Enter</kbd> · ↑ ↓ move
+        Students listed by <b>GR / seat ascending</b> · Marks <b>0 – {max}</b> · Pass:{' '}
+        <b>{passMark}</b> (33%) · <b>2 digits auto-jump</b> · <kbd>00</kbd> = {max} · <kbd>A</kbd> =
+        absent · ↑ ↓ move
         {warn && <span className="warn">⚠ {warn}</span>}
       </div>
 
@@ -216,7 +282,7 @@ export default function SingleSubjectEntry({
             <tr>
               <th className="c">#</th>
               <th>Class</th>
-              <th>Seat No.</th>
+              <th>GR / Seat</th>
               <th>Name of student</th>
               <th>Father&apos;s name</th>
               <th className="c">{subject} / {max}</th>
@@ -237,7 +303,7 @@ export default function SingleSubjectEntry({
                   <tr key={stu.id} className={bad ? 'rf' : ''}>
                     <td className="c">{ri + 1}</td>
                     <td><b>{stu.cls}</b></td>
-                    <td>{stu.seat}</td>
+                    <td><b>{stu.seat || '—'}</b></td>
                     <td className="nm">{stu.name}</td>
                     <td>{stu.father}</td>
                     <td className="c">

@@ -4,43 +4,55 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { SCHOOL } from '../lib/school';
 import { downloadPdf } from '../lib/download-pdf';
+import { PASS_PCT, clampTotalMarks, passMarkOf } from '../lib/results';
 import SingleSubjectEntry from './SingleSubjectEntry';
 
 export default function SubjectTeacherDesk({ initialData, onSignOut }) {
-  const { teacher, cfg, students } = initialData;
+  const { teacher } = initialData;
   const [marks, setMarks] = useState(initialData.marks || {});
+  const [max, setMax] = useState(clampTotalMarks(initialData.cfg?.max));
   const [sync, setSync] = useState('synced'); // 'synced' | 'saving' | 'loading' | 'error'
   const [syncMsg, setSyncMsg] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [maxBusy, setMaxBusy] = useState(false);
 
   const pendingRef = useRef(new Map());
   const timerRef = useRef(null);
   const inflightRef = useRef(false);
+  const pendingMaxRef = useRef(null);
 
-  const max = Math.min(100, Math.max(1, Math.floor(Number(cfg.max)) || 100));
-  const passMark = Math.ceil((max * (Number(cfg.pass) || 33)) / 100);
+  const passMark = passMarkOf(max);
+  const cfg = initialData.cfg || {};
 
   const flushMarks = useCallback(async (keepalive = false) => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    if (pendingRef.current.size === 0) return;
+    const hasMarks = pendingRef.current.size > 0;
+    const hasMax = pendingMaxRef.current != null;
+    if (!hasMarks && !hasMax) return;
     if (inflightRef.current && !keepalive) {
       timerRef.current = setTimeout(() => flushMarks(false), 250);
       return;
     }
 
     const batch = Array.from(pendingRef.current.values());
+    const maxToSave = pendingMaxRef.current;
     pendingRef.current = new Map();
+    pendingMaxRef.current = null;
     inflightRef.current = true;
     setSync('saving');
+    if (maxToSave != null) setMaxBusy(true);
 
     try {
+      const body = {};
+      if (batch.length) body.upsertMarks = batch;
+      if (maxToSave != null) body.maxMarks = maxToSave;
       const res = await fetch('/api/subject-marks', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ upsertMarks: batch }),
+        body: JSON.stringify(body),
         keepalive,
       });
       if (!res.ok) {
@@ -48,20 +60,27 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
         setSyncMsg(err?.error || 'Could not save marks');
         throw new Error(`HTTP ${res.status}`);
       }
+      const data = await res.json().catch(() => ({}));
+      if (data?.max != null) setMax(clampTotalMarks(data.max));
       inflightRef.current = false;
+      setMaxBusy(false);
       setSyncMsg('');
-      if (pendingRef.current.size > 0) {
+      if (pendingRef.current.size > 0 || pendingMaxRef.current != null) {
         timerRef.current = setTimeout(() => flushMarks(false), 150);
       } else {
         setSync('synced');
       }
     } catch {
       inflightRef.current = false;
+      setMaxBusy(false);
       batch.forEach((item) => {
         if (!pendingRef.current.has(item.studentId)) {
           pendingRef.current.set(item.studentId, item);
         }
       });
+      if (maxToSave != null && pendingMaxRef.current == null) {
+        pendingMaxRef.current = maxToSave;
+      }
       setSync('error');
     }
   }, []);
@@ -100,12 +119,23 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
     [scheduleSave]
   );
 
+  const onTotalMarksChange = useCallback(
+    (nextMax) => {
+      const clean = clampTotalMarks(nextMax);
+      setMax(clean);
+      pendingMaxRef.current = clean;
+      setMaxBusy(true);
+      scheduleSave(200);
+    },
+    [scheduleSave]
+  );
+
   const handlePrint = async (rows, meta) => {
     if (pdfBusy) return;
     setPdfBusy(true);
     try {
       await flushMarks(false);
-      for (let i = 0; i < 30 && (inflightRef.current || pendingRef.current.size > 0); i += 1) {
+      for (let i = 0; i < 30 && (inflightRef.current || pendingRef.current.size > 0 || pendingMaxRef.current != null); i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       await downloadPdf({
@@ -148,7 +178,7 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
               {teacher.teacherName ? ` (${teacher.teacherName})` : ''}
             </h1>
             <small>
-              {cfg.school} · {cfg.exam} · SEMIS {SCHOOL.semis}
+              {cfg.school} · {cfg.exam} · SEMIS {SCHOOL.semis} · Total {max} · Pass {passMark} ({PASS_PCT}%)
             </small>
           </div>
           <div className="sync-wrap" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -178,18 +208,19 @@ export default function SubjectTeacherDesk({ initialData, onSignOut }) {
           <SingleSubjectEntry
             subject={teacher.subject}
             allowedClasses={teacher.allowedClasses}
-            students={students}
+            students={initialData.students}
             getMark={getMark}
             onSaveMark={onSaveMark}
             max={max}
             passMark={passMark}
+            onTotalMarksChange={onTotalMarksChange}
+            totalMarksBusy={maxBusy}
             teacherName={teacher.teacherName}
             onPrintAwardList={handlePrint}
             pdfBusy={pdfBusy}
           />
         </div>
       </div>
-
     </div>
   );
 }
