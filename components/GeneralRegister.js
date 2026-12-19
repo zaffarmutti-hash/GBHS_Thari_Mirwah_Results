@@ -8,11 +8,13 @@ import {
   GR_STATUS_OPTIONS,
   blankGr,
   blockName,
+  formatGrCellValue,
   normalizeGrClass,
   normalizeGrRow,
   SEMIS,
   rowFromCsv,
 } from '../lib/office-fields';
+import { formatDateFigures, formatDobInWords } from '../lib/dob';
 import { downloadCsv, parseCsv, toCsv } from '../lib/csv';
 import { compareGrNo } from '../lib/results';
 
@@ -62,6 +64,9 @@ export default function GeneralRegister({
           r.caste,
           r.address,
           r.sr_no,
+          r.dob,
+          formatDateFigures(r.dob),
+          formatDobInWords(r.dob),
         ]
           .join(' ')
           .toLowerCase()
@@ -101,7 +106,11 @@ export default function GeneralRegister({
         value = blockName(value);
       }
       if (key === 'sr_no') value = value.replace(/\D/g, '');
-      return { ...draft, [key]: value };
+      const next = { ...draft, [key]: value };
+      if (key === 'dob') {
+        next.dob_words = formatDobInWords(value);
+      }
+      return next;
     });
   };
 
@@ -146,7 +155,14 @@ export default function GeneralRegister({
   };
 
   const exportCsv = () => {
-    downloadCsv('gbhs-general-register.csv', toCsv(filtered, GR_COLUMNS));
+    const formattedRows = filtered.map((r) => ({
+      ...r,
+      dob: formatDateFigures(r.dob),
+      dob_words: formatDobInWords(r.dob) || r.dob_words || '',
+      admission_date: formatDateFigures(r.admission_date),
+      leaving_date: formatDateFigures(r.leaving_date),
+    }));
+    downloadCsv('gbhs-general-register.csv', toCsv(formattedRows, GR_COLUMNS));
   };
 
   const importCsv = (e) => {
@@ -233,11 +249,26 @@ export default function GeneralRegister({
               <tr><td colSpan={GR_COLUMNS.length + 1}>No register rows match these filters. Admit a student or import a CSV.</td></tr>
             ) : slice.map((r) => (
               <tr key={r.id}>
-                {GR_COLUMNS.map((c) => (
-                  <td key={c.key}>
-                    <span className="gr-readonly">{r[c.key] || '—'}</span>
-                  </td>
-                ))}
+                {GR_COLUMNS.map((c) => {
+                  const val = formatGrCellValue(c.key, r);
+                  const cellClass =
+                    c.key === 'dob'
+                      ? 'gr-readonly gr-dob-fig'
+                      : c.key === 'dob_words'
+                        ? 'gr-readonly gr-dob-words'
+                        : c.key === 'gr_no' || c.key === 'sr_no'
+                          ? 'gr-readonly gr-num-strong'
+                          : c.key === 'student_name' || c.key === 'father_name'
+                            ? 'gr-readonly gr-name-cell'
+                            : c.key === 'cnic_bform' || c.key === 'guardian_cnic' || c.key === 'contact_number' || c.key === 'semis_code' || c.key === 'admission_date' || c.key === 'leaving_date'
+                              ? 'gr-readonly gr-tabular'
+                              : 'gr-readonly';
+                  return (
+                    <td key={c.key}>
+                      <span className={cellClass}>{val || '—'}</span>
+                    </td>
+                  );
+                })}
                 <td className="c gr-actions">
                   {readOnly ? (
                     <button type="button" onClick={() => setViewRow(r)}>View</button>
@@ -279,16 +310,15 @@ export default function GeneralRegister({
                 <div key={column.key} style={{ display: 'grid', gap: 2 }}>
                   <span style={{ fontSize: 11.5, color: '#5a6580', fontWeight: 600 }}>{column.label}</span>
                   <div
-                    style={{
-                      padding: '7px 10px',
-                      borderRadius: 8,
-                      background: '#f8fafc',
-                      border: '1px solid #e2e8f0',
-                      fontSize: 13.5,
-                      color: '#0b2447',
-                    }}
+                    className={
+                      column.key === 'dob'
+                        ? 'gr-view-box gr-dob-fig-box'
+                        : column.key === 'dob_words'
+                          ? 'gr-view-box gr-dob-words-box'
+                          : 'gr-view-box'
+                    }
                   >
-                    {viewRow[column.key] || '—'}
+                    {formatGrCellValue(column.key, viewRow) || '—'}
                   </div>
                 </div>
               ))}
@@ -356,11 +386,48 @@ export default function GeneralRegister({
                     </label>
                   );
                 }
+                if (column.key === 'dob_words') {
+                  const autoWords = formatDobInWords(editDraft.dob);
+                  return (
+                    <label key={column.key}>
+                      <span>
+                        {column.label}{' '}
+                        <small style={{ color: '#0c7a3b', fontWeight: 700 }}>(Auto)</small>
+                      </span>
+                      <input
+                        type="text"
+                        readOnly
+                        tabIndex={-1}
+                        className="gr-auto-words-input"
+                        value={autoWords || ''}
+                        placeholder="Select Date of birth to auto-fill in words"
+                      />
+                    </label>
+                  );
+                }
+                if (column.key === 'dob') {
+                  const figPreview = formatDateFigures(editDraft.dob);
+                  return (
+                    <label key={column.key}>
+                      <span>
+                        {column.label}{' '}
+                        {figPreview ? (
+                          <small className="gr-dob-preview-tag">{figPreview}</small>
+                        ) : null}
+                      </span>
+                      <input
+                        type="date"
+                        value={editDraft.dob ?? ''}
+                        onChange={(event) => updateDraft('dob', event.target.value)}
+                      />
+                    </label>
+                  );
+                }
                 return (
                   <label key={column.key}>
                     {column.label}
                     <input
-                      type={column.key === 'dob' || column.key === 'admission_date' || column.key === 'leaving_date' ? 'date' : 'text'}
+                      type={column.key === 'admission_date' || column.key === 'leaving_date' ? 'date' : 'text'}
                       inputMode={column.key === 'sr_no' ? 'numeric' : undefined}
                       value={editDraft[column.key] ?? ''}
                       onChange={(event) => updateDraft(column.key, event.target.value)}
